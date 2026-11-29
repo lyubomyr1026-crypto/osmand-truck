@@ -57,6 +57,184 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
+    - name: Apply truck changes (parking widget)
+      working-directory: ./android
+      run: |
+          set -e
+          mkdir -p OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets OsmAnd/res/values OsmAnd/res/values-uk
+          cat > OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/ParkingAlongRouteWidget.java <<'JAVA_EOF'
+          package net.osmand.plus.views.mapwidgets.widgets;
+
+          import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
+
+          import android.view.View;
+
+          import androidx.annotation.NonNull;
+          import androidx.annotation.Nullable;
+
+          import net.osmand.plus.activities.MapActivity;
+          import net.osmand.plus.helpers.LocationPointWrapper;
+          import net.osmand.plus.helpers.WaypointHelper;
+          import net.osmand.plus.routepreparationmenu.WaypointsFragment;
+          import net.osmand.plus.utils.FormattedValue;
+          import net.osmand.plus.utils.OsmAndFormatter;
+          import net.osmand.plus.utils.OsmAndFormatterParams;
+          import net.osmand.plus.views.layers.base.OsmandMapLayer.DrawSettings;
+          import net.osmand.plus.views.mapwidgets.WidgetsPanel;
+
+          import java.util.List;
+
+          /**
+           * Shows the route distance to the nearest point of interest along the route
+           * (the POI type is chosen in "Show along the route"). Tap opens the full list.
+           */
+          public class ParkingAlongRouteWidget extends SimpleWidget {
+
+          	private static final long UPDATE_INTERVAL_MS = 2000;
+
+          	private long lastUpdateTime;
+
+          	public ParkingAlongRouteWidget(@NonNull MapActivity mapActivity, @Nullable String customId,
+          	                               @Nullable WidgetsPanel panel) {
+          		super(mapActivity, PARKING_ALONG_ROUTE, customId, panel);
+          	}
+
+          	@Override
+          	protected void setupView(@NonNull View view) {
+          		super.setupView(view);
+          		setIcons(widgetType);
+          		setText(NO_VALUE, null);
+          	}
+
+          	@Override
+          	protected View.OnClickListener getOnClickListener() {
+          		return v -> WaypointsFragment.showInstance(mapActivity);
+          	}
+
+          	@Override
+          	protected void updateSimpleWidgetInfo(@Nullable DrawSettings drawSettings) {
+          		long now = System.currentTimeMillis();
+          		if (isUpdateNeeded() || now - lastUpdateTime > UPDATE_INTERVAL_MS) {
+          			lastUpdateTime = now;
+          			int distance = getNearestPoiDistance();
+          			if (distance < 0) {
+          				setText(NO_VALUE, null);
+          			} else {
+          				FormattedValue formatted = OsmAndFormatter.getFormattedDistanceValue(
+          						distance, app, OsmAndFormatterParams.USE_LOWER_BOUNDS);
+          				setText(formatted.value, formatted.unit);
+          			}
+          		}
+          	}
+
+          	private int getNearestPoiDistance() {
+          		WaypointHelper helper = app.getWaypointHelper();
+          		if (!helper.isRouteCalculated()) {
+          			return -1;
+          		}
+          		List<LocationPointWrapper> points = helper.getWaypoints(WaypointHelper.POI);
+          		int nearest = -1;
+          		for (LocationPointWrapper point : points) {
+          			if (helper.isPointPassed(point)) {
+          				continue;
+          			}
+          			int distance = helper.getRouteDistance(point);
+          			if (distance >= 0 && (nearest < 0 || distance < nearest)) {
+          				nearest = distance;
+          			}
+          		}
+          		return nearest;
+          	}
+
+          	@Override
+          	public boolean isMetricSystemDepended() {
+          		return true;
+          	}
+          }
+          JAVA_EOF
+          cat > OsmAnd/res/values/truck_strings.xml <<'EN_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="parking_along_route">Nearest POI along the route</string>
+              <string name="parking_along_route_widget_desc">Shows the distance along the route to the nearest point of interest (choose parking in \"Show along the route\"). Tap to open the full list.</string>
+          </resources>
+          EN_EOF
+          cat > OsmAnd/res/values-uk/truck_strings.xml <<'UK_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="parking_along_route">Найближчий паркінг на маршруті</string>
+              <string name="parking_along_route_widget_desc">Показує відстань по маршруту до найближчої точки інтересу (паркінг обирається в «Показати вздовж маршруту»). Торкніться, щоб відкрити повний список.</string>
+          </resources>
+          UK_EOF
+          cat > /tmp/parking.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          index ff83bb7..d40b521 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          @@ -33,6 +33,7 @@ import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
+          @@ -164,6 +165,7 @@ public class WidgetsAvailabilityHelper {
+           		// all = null everything
+           		regWidgetAvailability(SIDE_MARKER_1, all);
+           		regWidgetAvailability(SIDE_MARKER_2, all);
+          +		regWidgetAvailability(PARKING_ALONG_ROUTE, all);
+           		regWidgetAvailability(GPS_INFO, all);
+           		regWidgetAvailability(BATTERY, all);
+           		regWidgetAvailability(RELATIVE_BEARING, all);
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java
+          index 479d4a7..59fad3a 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java
+          @@ -67,6 +67,8 @@ public class MapWidgetsFactory {
+           			case SIDE_MARKER_2:
+           				MapMarkerSideWidgetState secondMarkerState = new MapMarkerSideWidgetState(app, customId, false);
+           				return new MapMarkerSideWidget(mapActivity, secondMarkerState, customId, panel);
+          +			case PARKING_ALONG_ROUTE:
+          +				return new ParkingAlongRouteWidget(mapActivity, customId, panel);
+           			case RELATIVE_BEARING:
+           				return new BearingWidget(mapActivity, BearingType.RELATIVE_BEARING, customId, panel);
+           			case MAGNETIC_BEARING:
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
+          index 2c5277b..707c961 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
+          @@ -66,6 +66,7 @@ public enum WidgetType {
+           	TIME_TO_DESTINATION("time_to_destination", R.string.map_widget_time_to_destination, R.string.time_to_destination_widget_desc, R.drawable.widget_time_to_distance_day, R.drawable.widget_time_to_distance_night, 0, WidgetGroup.NAVIGATION_POINTS, RIGHT),
+           
+           	SIDE_MARKER_1("map_marker_1st", R.string.marker_1st, R.string.first_marker_widget_desc, R.drawable.widget_marker_day, R.drawable.widget_marker_night, 0, WidgetGroup.MAP_MARKERS, RIGHT),
+          +	PARKING_ALONG_ROUTE("parking_along_route", R.string.parking_along_route, R.string.parking_along_route_widget_desc, R.drawable.widget_parking_day, R.drawable.widget_parking_night, 0, null, RIGHT),
+           	SIDE_MARKER_2("map_marker_2nd", R.string.marker_2nd, R.string.second_marker_widget_desc, R.drawable.widget_marker_day, R.drawable.widget_marker_night, 0, WidgetGroup.MAP_MARKERS, RIGHT),
+           
+           	RELATIVE_BEARING("relative_bearing", R.string.map_widget_bearing, R.string.relative_bearing_widget_desc, R.drawable.widget_relative_bearing_day, R.drawable.widget_relative_bearing_night, 0, WidgetGroup.BEARING, RIGHT),
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java
+          index 5fe5bb3..28cb77d 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java
+          @@ -24,6 +24,7 @@ import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
+          @@ -124,6 +125,7 @@ public class WidgetsInitializer {
+           		addWidgetInfo(TIME_TO_DESTINATION);
+           		addWidgetInfo(SIDE_MARKER_1);
+           		addWidgetInfo(SIDE_MARKER_2);
+          +		addWidgetInfo(PARKING_ALONG_ROUTE);
+           		addWidgetInfo(SUNRISE);
+           		addWidgetInfo(SUNSET);
+           		addWidgetInfo(SUN_POSITION);
+          PATCH_EOF
+          git apply --verbose /tmp/parking.patch
+
     - name: Grant execute permission for gradlew
       working-directory: ./android
       run: chmod +x gradlew
