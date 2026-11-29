@@ -276,7 +276,12 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
-    - name: Build with Gradle
+    - name: Build with Gradle (3D version, OpenGL)
+      id: build3d
+      continue-on-error: true
+      working-directory: ./android
+      run: ./gradlew assembleAndroidFullOpenglFatDebug
+    - name: Build with Gradle (plain version without 3D, backup)
       working-directory: ./android
       run: ./gradlew assembleAndroidFullLegacyFatDebug
     - name: Archive APK
