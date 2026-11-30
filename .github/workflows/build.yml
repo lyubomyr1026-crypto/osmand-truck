@@ -267,8 +267,24 @@ jobs:
            		}
            		gplayFree {
           PATCH_EOF
+          cat > /tmp/radius.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java b/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          index 22a053b..9b0211f 100644
+          --- a/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          @@ -58,7 +58,7 @@ public class WaypointHelper {
+           	private static final int ANNOUNCED_DONE = 2;
+           
+           	private int searchDeviationRadius = 500;
+          -	private int poiSearchDeviationRadius = 100;
+          +	private int poiSearchDeviationRadius = 500;
+           
+           	// don't annoy users by lots of announcements
+           	private static final int APPROACH_POI_LIMIT = 1;
+          PATCH_EOF
           git apply --verbose /tmp/parking.patch
           git apply --verbose /tmp/fullflavor.patch
+          git apply --verbose /tmp/radius.patch
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
