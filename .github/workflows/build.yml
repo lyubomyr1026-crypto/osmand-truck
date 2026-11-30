@@ -75,7 +75,7 @@ jobs:
           import net.osmand.plus.activities.MapActivity;
           import net.osmand.plus.helpers.LocationPointWrapper;
           import net.osmand.plus.helpers.WaypointHelper;
-          import net.osmand.plus.routepreparationmenu.WaypointsFragment;
+          import net.osmand.plus.routepreparationmenu.ShowAlongTheRouteBottomSheet;
           import net.osmand.plus.utils.FormattedValue;
           import net.osmand.plus.utils.OsmAndFormatter;
           import net.osmand.plus.utils.OsmAndFormatterParams;
@@ -108,7 +108,8 @@ jobs:
 
           	@Override
           	protected View.OnClickListener getOnClickListener() {
-          		return v -> WaypointsFragment.showInstance(mapActivity);
+          		return v -> ShowAlongTheRouteBottomSheet.showInstance(
+          				mapActivity.getSupportFragmentManager(), null, WaypointHelper.POI);
           	}
 
           	@Override
