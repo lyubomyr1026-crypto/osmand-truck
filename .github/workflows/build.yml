@@ -65,15 +65,14 @@ jobs:
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
 
-    - name: Bump versionCode
-      working-directory: ./android
-      run: echo "APK_NUMBER_VERSION=999999" >> $GITHUB_ENV
+    - name: Auto Bump versionCode
+      run: echo "APK_NUMBER_VERSION=$(( ${{ github.run_number }} + 10000 ))" >> $GITHUB_ENV
 
     - name: Build with Gradle
       working-directory: ./android
       env:
         APK_NUMBER_VERSION: ${{ env.APK_NUMBER_VERSION }}
-      run: ./gradlew assembleNightlyFreeLegacyFatDebug -x test -Dorg.gradle.check=false
+      run: ./gradlew assembleNightlyFreeOpenglFatDebug -x test -Dorg.gradle.check=false
 
     - name: Archive APK
       uses: actions/upload-artifact@v7
