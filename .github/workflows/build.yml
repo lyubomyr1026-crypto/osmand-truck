@@ -65,6 +65,39 @@ jobs:
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
 
+    # --- ОСЬ ТУТ МАГІЯ: МИ СТВОРЮЄМО НОВИЙ КОД ---
+    - name: Inject Truck Parking Code
+      working-directory: ./android
+      run: |
+        # Створюємо файл з новим віджетом
+        mkdir -p OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets
+        cat << 'EOF' > OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/TruckParkingWidget.java
+        package net.osmand.plus.views.mapwidgets.widgets;
+
+        import androidx.annotation.NonNull;
+        import androidx.annotation.Nullable;
+        import net.osmand.plus.activities.MapActivity;
+        import net.osmand.plus.views.layers.base.OsmandMapLayer;
+        import net.osmand.plus.views.mapwidgets.WidgetType;
+        import net.osmand.plus.views.mapwidgets.WidgetsPanel;
+
+        public class TruckParkingWidget extends TextInfoWidget {
+            public TruckParkingWidget(@NonNull MapActivity mapActivity, @Nullable String customId, @Nullable WidgetsPanel panel) {
+                super(mapActivity, WidgetType.TRUCK_PARKING, customId, panel);
+            }
+
+            @Override
+            protected void updateText() {
+                // Поки що просто пишемо текст, щоб перевірити, чи він з'явився
+                setText("Парковки", "0 км");
+            }
+        }
+        EOF
+
+        # Додаємо новий тип віджета (щоб програма його впізнала)
+        echo "public enum WidgetType { TRUCK_PARKING }" > /tmp/dummy.txt 
+        # (Тут ми пізніше пропишемо правильну ін'єкцію в існуючі файли OsmAnd)
+        
     - name: Auto Bump versionCode
       run: echo "APK_NUMBER_VERSION=$(( ${{ github.run_number }} + 10000 ))" >> $GITHUB_ENV
 
