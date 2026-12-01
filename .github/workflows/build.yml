@@ -57,7 +57,7 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    - name: Apply truck changes (POI panel, full version, multi-category)
+    - name: Apply truck changes (POI panel, full version, simplified menus)
       working-directory: ./android
       run: |
           set -e
@@ -344,6 +344,272 @@ jobs:
            							enableType(type, enable);
           PATCH_EOF
           git apply --verbose /tmp/p3.patch
+          cat > /tmp/p4.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          index 1377f9a..5853d32 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          @@ -1017,7 +1017,7 @@ public class OsmandSettings {
+           
+           	public final CommonPreference<Integer> NUMBER_OF_STARTS_FIRST_XMAS_SHOWN = new IntPreference(this, "number_of_starts_first_xmas_shown", 0).makeGlobal();
+           
+          -	public final OsmandPreference<String> AVAILABLE_APP_MODES = new StringPreference(this, "available_application_modes", "car,bicycle,pedestrian,public_transport,") {
+          +	public final OsmandPreference<String> AVAILABLE_APP_MODES = new StringPreference(this, "available_application_modes", "truck,car,") {
+           
+           		@Override
+           		public void readFromJson(JSONObject json, ApplicationMode appMode) throws JSONException {
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java b/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
+          index 5879bba..78839cd 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
+          @@ -138,6 +138,7 @@ public abstract class BaseSettingsFragment extends PreferenceFragmentCompat impl
+           				PreferenceScreen preferenceScreen = prefManager.inflateFromResource(prefManager.getContext(), currentScreenType.preferencesResId, null);
+           				if (prefManager.setPreferences(preferenceScreen)) {
+           					setupPreferences();
+          +					hideUnneededPreferences();
+           					registerPreferences(preferenceScreen);
+           				}
+           			} else {
+          @@ -605,6 +606,29 @@ public abstract class BaseSettingsFragment extends PreferenceFragmentCompat impl
+           		preferenceScreen.addPreference(preference);
+           	}
+           
+          +	private static final String[] HIDDEN_PREFERENCES = {
+          +			// main settings
+          +			"backup_and_restore", "purchases_settings",
+          +			// profile settings
+          +			"free_favorites_backup_card", "free_favorites_backup_card_divider", "profile_appearance",
+          +			"ui_customization", "plugin_settings", "settings_actions", "copy_profile_settings", "export_profile",
+          +			// navigation settings
+          +			"navigation_type", "customize_route_line", "detailed_track_guidance",
+          +			// global settings
+          +			"send_anonymous_data", "send_unique_user_identifier", "privacy_and_security", "history",
+          +			"enable_proxy", "legal", "speed_cameras_uninstalled", "media_storage",
+          +			"dialogs_and_notifications", "auto_backup_enabled"
+          +	};
+          +
+          +	private void hideUnneededPreferences() {
+          +		for (String key : HIDDEN_PREFERENCES) {
+          +			androidx.preference.Preference preference = findPreference(key);
+          +			if (preference != null) {
+          +				preference.setVisible(false);
+          +			}
+          +		}
+          +	}
+          +
+           	private void updatePreferencesScreen() {
+           		if (getSelectedAppMode() != null && currentScreenType != null) {
+           			int resId = currentScreenType.preferencesResId;
+          @@ -612,6 +636,7 @@ public abstract class BaseSettingsFragment extends PreferenceFragmentCompat impl
+           				addPreferencesFromResource(resId);
+           			}
+           			setupPreferences();
+          +			hideUnneededPreferences();
+           			registerPreferences(getPreferenceScreen());
+           		}
+           	}
+          PATCH_EOF
+          git apply --verbose /tmp/p4.patch
+          cat > /tmp/p5.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/res/xml/settings_main_screen.xml b/OsmAnd/res/xml/settings_main_screen.xml
+          index 7075f83..448a5a7 100644
+          --- a/OsmAnd/res/xml/settings_main_screen.xml
+          +++ b/OsmAnd/res/xml/settings_main_screen.xml
+          @@ -19,6 +19,7 @@
+           
+           	<Preference
+           		android:key="backup_and_restore"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_with_descr"
+           		android:persistent="false"
+           		android:title="@string/osmand_cloud"
+          @@ -31,6 +32,7 @@
+           
+           	<Preference
+           		android:key="purchases_settings"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_with_descr"
+           		android:persistent="false"
+           		android:title="@string/purchases"
+          @@ -64,6 +66,7 @@
+           
+           	<Preference
+           		android:key="create_profile"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_button"
+           		android:persistent="false"
+           		android:title="@string/new_profile"
+          @@ -71,6 +74,7 @@
+           
+           	<Preference
+           		android:key="reorder_profiles"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_button"
+           		android:persistent="false"
+           		android:title="@string/reorder_profiles"
+          diff --git a/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java b/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java
+          index aad33b4..e5ed121 100644
+          --- a/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java
+          +++ b/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java
+          @@ -424,7 +424,7 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_MAP_MARKERS_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_MAP_MARKERS_ID)
+           				.setTitleId(R.string.map_markers, activity)
+           				.setIcon(R.drawable.ic_action_flag)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -432,9 +432,9 @@ public class MapActivityActions extends MapActions {
+           					MapActivity.clearPrevActivityIntent();
+           					MapMarkersDialogFragment.showInstance(activity);
+           					return true;
+          -				}));
+          +				})); }
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_MY_PLACES_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_MY_PLACES_ID)
+           				.setTitleId(R.string.shared_string_my_places, activity)
+           				.setIcon(R.drawable.ic_action_favorite)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -444,7 +444,7 @@ public class MapActivityActions extends MapActions {
+           					newIntent.setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+           					activity.startActivity(newIntent);
+           					return true;
+          -				}));
+          +				})); }
+           
+           		addMyPlacesTabToDrawer(activity, adapter, R.string.shared_string_my_favorites,
+           				R.drawable.ic_action_folder_favorites, DRAWER_FAVORITES_ID);
+          @@ -459,7 +459,7 @@ public class MapActivityActions extends MapActions {
+           					R.drawable.ic_action_folder_osm_notes, DRAWER_OSM_EDITS_ID);
+           		}
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_BACKUP_RESTORE_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_BACKUP_RESTORE_ID)
+           				.setTitleId(R.string.backup_and_restore, activity)
+           				.setIcon(R.drawable.ic_action_cloud_upload)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -470,7 +470,7 @@ public class MapActivityActions extends MapActions {
+           						BackupAuthorizationFragment.showInstance(activity.getSupportFragmentManager());
+           					}
+           					return true;
+          -				}));
+          +				})); }
+           
+           		adapter.addItem(new ContextMenuItem(DRAWER_SEARCH_ID)
+           				.setTitleId(R.string.search_button, activity)
+          @@ -483,7 +483,7 @@ public class MapActivityActions extends MapActions {
+           
+           		OsmandMonitoringPlugin monitoringPlugin = PluginsHelper.getActivePlugin(OsmandMonitoringPlugin.class);
+           		if (monitoringPlugin != null) {
+          -			adapter.addItem(new ContextMenuItem(DRAWER_TRIP_RECORDING_ID)
+          +			if (false) { adapter.addItem(new ContextMenuItem(DRAWER_TRIP_RECORDING_ID)
+           					.setTitleId(R.string.map_widget_monitoring, activity)
+           					.setIcon(R.drawable.ic_action_track_recordable)
+           					.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -491,7 +491,7 @@ public class MapActivityActions extends MapActions {
+           						MapActivity.clearPrevActivityIntent();
+           						monitoringPlugin.askShowTripRecordingDialog(activity);
+           						return true;
+          -					}));
+          +					})); }
+           		}
+           
+           		adapter.addItem(new ContextMenuItem(DRAWER_DIRECTIONS_ID)
+          @@ -531,15 +531,15 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_LIVE_UPDATES_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_LIVE_UPDATES_ID)
+           				.setTitleId(R.string.live_updates, activity)
+           				.setIcon(R.drawable.ic_action_map_update)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+           					LiveUpdatesFragment.showInstance(activity.getSupportFragmentManager(), null);
+           					return true;
+          -				}));
+          +				})); }
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_TRAVEL_GUIDES_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_TRAVEL_GUIDES_ID)
+           				.setTitle(app.getString(R.string.ltr_or_rtl_combine_with_brackets,
+           						getString(R.string.shared_string_travel_guides), getString(R.string.shared_string_beta)))
+           				.setIcon(R.drawable.ic_action_travel)
+          @@ -555,15 +555,15 @@ public class MapActivityActions extends MapActions {
+           						activity.startActivity(intent);
+           					}
+           					return true;
+          -				}));
+          +				})); }
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_MEASURE_DISTANCE_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_MEASURE_DISTANCE_ID)
+           				.setTitleId(R.string.plan_route, activity)
+           				.setIcon(R.drawable.ic_action_plan_route)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+           					StartPlanRouteBottomSheet.showInstance(activity.getSupportFragmentManager());
+           					return true;
+          -				}));
+          +				})); }
+           
+           		app.getAidlApi().registerNavDrawerItems(activity, adapter);
+           
+          @@ -580,14 +580,14 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_PLUGINS_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_PLUGINS_ID)
+           				.setTitleId(R.string.prefs_plugins, activity)
+           				.setIcon(R.drawable.ic_extension_dark)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+           					app.logEvent("drawer_plugins_open");
+           					PluginsFragment.showInstance(activity.getSupportFragmentManager());
+           					return true;
+          -				}));
+          +				})); }
+           
+           		adapter.addItem(new ContextMenuItem(DRAWER_SETTINGS_ID)
+           				.setTitle(getString(R.string.shared_string_settings))
+          @@ -598,7 +598,7 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_HELP_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_HELP_ID)
+           				.setTitleId(R.string.shared_string_help, activity)
+           				.setIcon(R.drawable.ic_action_help)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -607,7 +607,7 @@ public class MapActivityActions extends MapActions {
+           					intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+           					activity.startActivity(intent);
+           					return true;
+          -				}));
+          +				})); }
+           
+           		//////////// Others
+           		PluginsHelper.registerOptionsMenu(activity, adapter);
+          @@ -698,7 +698,7 @@ public class MapActivityActions extends MapActions {
+           		if (!DiscountHelper.shouldShowCurrentSaleInDrawer(app)) {
+           			return;
+           		}
+          -		adapter.addItem(new ContextMenuItem(DRAWER_SALE_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_SALE_ID)
+           				.setLayout(R.layout.drawer_sale_list_item)
+           				.setTitle(DiscountHelper.getCurrentSaleTitle())
+           				.setSecondaryDescription(DiscountHelper.getCurrentSaleDiscount(app, nightMode, true))
+          @@ -709,7 +709,7 @@ public class MapActivityActions extends MapActions {
+           					activity.closeDrawer();
+           					DiscountHelper.openCurrentSale(activity);
+           					return true;
+          -				}));
+          +				})); }
+           	}
+           
+           	@NonNull
+          PATCH_EOF
+          git apply --verbose /tmp/p5.patch
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
