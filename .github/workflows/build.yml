@@ -171,6 +171,7 @@ jobs:
               <string name="parking_along_route_3">POI along the route #3</string>
               <string name="parking_along_route_4">POI along the route #4</string>
               <string name="parking_along_route_5">POI along the route #5</string>
+              <string name="truck_exit_question">Close the app?</string>
           </resources>
           EN_EOF
           cat > OsmAnd/res/values-uk/truck_strings.xml <<'UK_EOF'
@@ -182,11 +183,12 @@ jobs:
               <string name="parking_along_route_3">Точка на маршруті №3</string>
               <string name="parking_along_route_4">Точка на маршруті №4</string>
               <string name="parking_along_route_5">Точка на маршруті №5</string>
+              <string name="truck_exit_question">Закрити програму?</string>
           </resources>
           UK_EOF
           cat > /tmp/p1.patch <<'PATCH_EOF'
           diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
-          index ff83bb7..bcc8708 100644
+          index ff83bb7..dadfd2b 100644
           --- a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
           +++ b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
           @@ -33,6 +33,11 @@ import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
@@ -201,6 +203,15 @@ jobs:
            import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
            import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
            import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
+          @@ -136,7 +141,7 @@ public class WidgetsAvailabilityHelper {
+           		}
+           
+           		regWidgetVisibility(CURRENT_SPEED, BICYCLE, BOAT, SKI, PUBLIC_TRANSPORT, AIRCRAFT, HORSE, TRAIN);
+          -		regWidgetVisibility(MAX_SPEED, none);
+          +		regWidgetVisibility(MAX_SPEED, TRUCK);
+           		regWidgetVisibility(ALTITUDE_MAP_CENTER, PEDESTRIAN, BICYCLE);
+           		regWidgetVisibility(ALTITUDE_MY_LOCATION, PEDESTRIAN, BICYCLE);
+           
           @@ -164,6 +169,16 @@ public class WidgetsAvailabilityHelper {
            		// all = null everything
            		regWidgetAvailability(SIDE_MARKER_1, all);
@@ -346,7 +357,7 @@ jobs:
           git apply --verbose /tmp/p3.patch
           cat > /tmp/p4.patch <<'PATCH_EOF'
           diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
-          index 1377f9a..5853d32 100644
+          index 1377f9a..fc24647 100644
           --- a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
           +++ b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
           @@ -1017,7 +1017,7 @@ public class OsmandSettings {
@@ -358,6 +369,36 @@ jobs:
            
            		@Override
            		public void readFromJson(JSONObject json, ApplicationMode appMode) throws JSONException {
+          @@ -1040,9 +1040,9 @@ public class OsmandSettings {
+           
+           	public final OsmandPreference<Boolean> USE_LAST_APPLICATION_MODE_BY_DEFAULT = new BooleanPreference(this, "use_last_application_mode_by_default", false).makeGlobal().makeShared();
+           
+          -	public final OsmandPreference<String> LAST_USED_APPLICATION_MODE = new StringPreference(this, "last_used_application_mode", ApplicationMode.DEFAULT.getStringKey()).makeGlobal();
+          +	public final OsmandPreference<String> LAST_USED_APPLICATION_MODE = new StringPreference(this, "last_used_application_mode", ApplicationMode.TRUCK.getStringKey()).makeGlobal();
+           
+          -	public final OsmandPreference<ApplicationMode> DEFAULT_APPLICATION_MODE = new CommonPreference<ApplicationMode>(this, "default_application_mode_string", ApplicationMode.DEFAULT) {
+          +	public final OsmandPreference<ApplicationMode> DEFAULT_APPLICATION_MODE = new CommonPreference<ApplicationMode>(this, "default_application_mode_string", ApplicationMode.TRUCK) {
+           
+           		@Override
+           		public ApplicationMode getValue(@NonNull Object prefs, ApplicationMode defaultValue) {
+          @@ -1789,7 +1789,7 @@ public class OsmandSettings {
+           
+           	public final OsmandPreference<Boolean> SHOW_WPT = new BooleanPreference(this, "show_gpx_wpt", true).makeGlobal().makeShared().cache();
+           	public final OsmandPreference<Boolean> SHOW_NEARBY_FAVORITES = new BooleanPreference(this, "show_nearby_favorites", false).makeProfile().cache();
+          -	public final OsmandPreference<Boolean> SHOW_NEARBY_POI = new BooleanPreference(this, "show_nearby_poi", false).makeProfile().cache();
+          +	public final OsmandPreference<Boolean> SHOW_NEARBY_POI = new BooleanPreference(this, "show_nearby_poi", true).makeProfile().cache();
+           
+           	public final OsmandPreference<Boolean> TURN_BY_TURN_DIRECTIONS = new BooleanPreference(this, "turn_by_turn_directions", true).makeProfile().cache();
+           	public final OsmandPreference<Boolean> SPEAK_STREET_NAMES = new BooleanPreference(this, "speak_street_names", true).makeProfile().cache();
+          @@ -3236,7 +3236,7 @@ public class OsmandSettings {
+           
+           	// Avoid using this property, probably you need to use PoiFiltersHelper.getSelectedPoiFilters()
+           	private final ListStringPreference SELECTED_POI_FILTER_FOR_MAP = (ListStringPreference)
+          -			new ListStringPreference(this, "selected_poi_filters_for_map", null, ",,").makeProfile().cache();
+          +			new ListStringPreference(this, "selected_poi_filters_for_map", "std_services,,std_rest_area", ",,").makeProfile().cache();
+           
+           	@NonNull
+           	public Set<String> getSelectedPoiFilters() {
           diff --git a/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java b/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
           index 5879bba..78839cd 100644
           --- a/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
@@ -612,26 +653,28 @@ jobs:
           git apply --verbose /tmp/p5.patch
           cat > /tmp/p6.patch <<'PATCH_EOF'
           diff --git a/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java b/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java
-          index cf3b3e1..a5dc2b2 100644
+          index cf3b3e1..819df7e 100644
           --- a/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java
           +++ b/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java
-          @@ -282,6 +282,21 @@ public class PoiFiltersHelper {
+          @@ -282,6 +282,23 @@ public class PoiFiltersHelper {
            			for (AbstractPoiType t : poiTypes.getTopVisibleFilters()) {
            				filters.add(new PoiUIFilter(t, app, ""));
            			}
-          +			// truck: rest areas (highway=rest_area) as a separate standard filter
-          +			AbstractPoiType restArea = poiTypes.getAnyPoiTypeByKey("rest_area");
-          +			if (restArea != null) {
-          +				PoiUIFilter restAreaFilter = new PoiUIFilter(restArea, app, "");
-          +				boolean exists = false;
-          +				for (PoiUIFilter existing : filters) {
-          +					if (existing.getFilterId().equals(restAreaFilter.getFilterId())) {
-          +						exists = true;
-          +						break;
+          +			// truck: service areas and rest areas as separate standard filters
+          +			for (String truckTypeKey : new String[] {"services", "rest_area"}) {
+          +				AbstractPoiType truckType = poiTypes.getAnyPoiTypeByKey(truckTypeKey);
+          +				if (truckType != null) {
+          +					PoiUIFilter truckFilter = new PoiUIFilter(truckType, app, "");
+          +					boolean exists = false;
+          +					for (PoiUIFilter existing : filters) {
+          +						if (existing.getFilterId().equals(truckFilter.getFilterId())) {
+          +							exists = true;
+          +							break;
+          +						}
           +					}
-          +				}
-          +				if (!exists) {
-          +					filters.add(restAreaFilter);
+          +					if (!exists) {
+          +						filters.add(truckFilter);
+          +					}
           +				}
           +			}
            			PluginsHelper.registerPoiFilters(filters);
@@ -665,6 +708,87 @@ jobs:
            					}
           PATCH_EOF
           git apply --verbose /tmp/p7.patch
+          cat > /tmp/p8.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/activities/MapActivity.java b/OsmAnd/src/net/osmand/plus/activities/MapActivity.java
+          index 7284a81..c4cd82f 100644
+          --- a/OsmAnd/src/net/osmand/plus/activities/MapActivity.java
+          +++ b/OsmAnd/src/net/osmand/plus/activities/MapActivity.java
+          @@ -204,6 +204,19 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
+           			handleMapBackPressed();
+           		}
+           	};
+          +	// lowest priority: runs only when nothing else handled Back, i.e. the user leaves the map screen
+          +	private final OnBackPressedCallback exitBackPressedCallback = new OnBackPressedCallback(true) {
+          +		@Override
+          +		public void handleOnBackPressed() {
+          +			if (getSupportFragmentManager().getBackStackEntryCount() > 0) {
+          +				setEnabled(false);
+          +				getOnBackPressedDispatcher().onBackPressed();
+          +				setEnabled(true);
+          +				return;
+          +			}
+          +			showExitConfirmation();
+          +		}
+          +	};
+           	private final FragmentManager.FragmentLifecycleCallbacks fragmentLifecycleCallbacks =
+           			new FragmentManager.FragmentLifecycleCallbacks() {
+           				@Override
+          @@ -266,6 +279,7 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
+           		if (savedInstanceState == null && IntentHelper.openInOwnTask(this)) {
+           			return;
+           		}
+          +		getOnBackPressedDispatcher().addCallback(this, exitBackPressedCallback);
+           		registerMapBackPressedCallback();
+           		getSupportFragmentManager().registerFragmentLifecycleCallbacks(fragmentLifecycleCallbacks, true);
+           		getSupportFragmentManager().addOnBackStackChangedListener(this::updateBackPressedCallbackState);
+          @@ -578,6 +592,28 @@ public class MapActivity extends OsmandActionBarActivity implements DownloadEven
+           		super.startActivity(intent);
+           	}
+           
+          +	private void showExitConfirmation() {
+          +		new androidx.appcompat.app.AlertDialog.Builder(this)
+          +				.setMessage(R.string.truck_exit_question)
+          +				.setPositiveButton(R.string.shared_string_yes, (dialog, which) -> exitApplication())
+          +				.setNegativeButton(R.string.shared_string_no, null)
+          +				.show();
+          +	}
+          +
+          +	private void exitApplication() {
+          +		try {
+          +			net.osmand.plus.NavigationService service = app.getNavigationService();
+          +			if (service != null) {
+          +				service.stopIfNeeded(app, net.osmand.plus.NavigationService.USED_BY_NAVIGATION);
+          +			}
+          +		} catch (Exception e) {
+          +			// ignore: the app is being closed anyway
+          +		}
+          +		finishAndRemoveTask();
+          +		new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+          +				() -> android.os.Process.killProcess(android.os.Process.myPid()), 700);
+          +	}
+          +
+           	private void handleMapBackPressed() {
+           		try {
+           			if (dashboardOnMap.onBackPressed()) {
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SecondNextTurnWidget.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SecondNextTurnWidget.java
+          index 1a62608..7f7a7df 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SecondNextTurnWidget.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SecondNextTurnWidget.java
+          @@ -68,7 +68,12 @@ public class SecondNextTurnWidget extends NextTurnBaseWidget {
+           			NextDirectionInfo info = routingHelper.getNextRouteDirectionInfo(nextDirectionInfo, true);
+           			if (!deviatedFromRoute) {
+           				if (info != null) {
+          +					int distanceToFirstTurn = info.distanceTo;
+           					info = routingHelper.getNextRouteDirectionInfoAfter(info, nextDirectionInfo, true);
+          +					if (info != null) {
+          +						// distance of the second turn is counted from the first turn: count it from the current position
+          +						info.distanceTo += distanceToFirstTurn;
+          +					}
+           				}
+           			}
+           			if (info != null && info.distanceTo > 0 && info.directionInfo != null) {
+          PATCH_EOF
+          git apply --verbose /tmp/p8.patch
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
