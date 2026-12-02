@@ -57,7 +57,7 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    - name: Apply truck changes (POI panel, full version, simplified menus, rest areas, same-side POI)
+    - name: Apply truck changes (POI panel, full version, simplified menus, rest areas, same-side POI, truck speed limits)
       working-directory: ./android
       run: |
           set -e
@@ -789,6 +789,501 @@ jobs:
            			if (info != null && info.distanceTo > 0 && info.directionInfo != null) {
           PATCH_EOF
           git apply --verbose /tmp/p8.patch
+          cat > OsmAnd/src/net/osmand/plus/routing/TruckSpeedLimits.java <<'TSL_EOF'
+          package net.osmand.plus.routing;
+
+          import androidx.annotation.NonNull;
+          import androidx.annotation.Nullable;
+
+          import net.osmand.binary.BinaryMapDataObject;
+          import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteTypeRule;
+          import net.osmand.binary.RouteDataObject;
+          import net.osmand.data.LatLon;
+          import net.osmand.map.WorldRegion;
+          import net.osmand.plus.OsmandApplication;
+          import net.osmand.router.RouteSegmentResult;
+          import net.osmand.util.MapUtils;
+
+          import java.util.HashMap;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.concurrent.atomic.AtomicBoolean;
+
+          /**
+           * Legal speed limits for heavy trucks (over 12 t, with trailer) by country.
+           * Source: OSM "legal default speeds" (github.com/westnordost/osm-legal-default-speeds, CC BY-SA 2.0 / BSD).
+           * Used only when the map has no explicit maxspeed:hgv; the result is the minimum of the car limit and the truck limit.
+           */
+          public class TruckSpeedLimits {
+
+          	private static final int MOTORWAY = 0;
+          	private static final int EXPRESSWAY = 1;
+          	private static final int RURAL = 2;
+          	private static final double RECHECK_DISTANCE_M = 1500;
+          	private static final long RECHECK_TIME_MS = 60000;
+
+          	// km/h: motorway, expressway (trunk), rural road
+          	private static final Map<String, int[]> LIMITS = new HashMap<>();
+
+          	private static final String[][] COUNTRY_SLUGS = {
+          			{"albania", "AL"},
+          			{"austria", "AT"},
+          			{"bosnia-herzegovina", "BA"},
+          			{"belgium", "BE-VLG"},
+          			{"bulgaria", "BG"},
+          			{"belarus", "BY"},
+          			{"switzerland", "CH"},
+          			{"czech-republic", "CZ"},
+          			{"germany", "DE"},
+          			{"denmark", "DK"},
+          			{"estonia", "EE"},
+          			{"spain", "ES"},
+          			{"finland", "FI"},
+          			{"france", "FR"},
+          			{"gb", "GB"},
+          			{"great-britain", "GB"},
+          			{"greece", "GR"},
+          			{"croatia", "HR"},
+          			{"hungary", "HU"},
+          			{"ireland", "IE"},
+          			{"iceland", "IS"},
+          			{"italy", "IT"},
+          			{"liechtenstein", "LI"},
+          			{"lithuania", "LT"},
+          			{"luxembourg", "LU"},
+          			{"latvia", "LV"},
+          			{"moldova", "MD"},
+          			{"netherlands", "NL"},
+          			{"norway", "NO"},
+          			{"poland", "PL"},
+          			{"portugal", "PT"},
+          			{"romania", "RO"},
+          			{"serbia", "RS"},
+          			{"sweden", "SE"},
+          			{"slovenia", "SI"},
+          			{"slovakia", "SK"},
+          			{"turkey", "TR"},
+          	};
+
+          	private static final AtomicBoolean busy = new AtomicBoolean(false);
+          	private static volatile String country;
+          	private static volatile double lastLat = Double.NaN;
+          	private static volatile double lastLon = Double.NaN;
+          	private static volatile long lastTime;
+
+          	static {
+          		put("AL", 80, 60, 60);
+          		put("AT", 80, 80, 70);
+          		put("BA", 70, 70, 70);
+          		put("BE-BRU", 90, 90, 70);
+          		put("BE-VLG", 90, 90, 70);
+          		put("BE-WAL", 90, 90, 90);
+          		put("BG", 100, 90, 70);
+          		put("BY", 90, 70, 70);
+          		put("CH", 80, 80, 80);
+          		put("CZ", 80, 80, 80);
+          		put("DE", 80, 60, 60);
+          		put("DK", 80, 80, 80);
+          		put("EE", 90, 90, 90);
+          		put("ES", 90, 80, 80);
+          		put("FI", 80, 80, 80);
+          		put("FR", 90, 80, 80);
+          		put("GB", 96, 96, 80);
+          		put("GB-SCT", 96, 80, 64);
+          		put("GR", 80, 70, 70);
+          		put("HR", 90, 80, 80);
+          		put("HU", 80, 70, 70);
+          		put("IE", 90, 80, 80);
+          		put("IS", 80, 80, 80);
+          		put("IT", 80, 70, 70);
+          		put("LI", 80, 80, 80);
+          		put("LT", 90, 90, 80);
+          		put("LU", 75, 75, 75);
+          		put("LV", 90, 90, 80);
+          		put("MD", 90, 90, 70);
+          		put("NL", 80, 80, 80);
+          		put("NO", 80, 80, 80);
+          		put("PL", 80, 80, 70);
+          		put("PT", 80, 70, 70);
+          		put("RO", 80, 60, 60);
+          		put("RS", 90, 70, 70);
+          		put("SE", 80, 80, 80);
+          		put("SI", 80, 70, 70);
+          		put("SK", 90, 90, 90);
+          		put("TR", 75, 75, 70);
+          	}
+
+          	private static void put(String code, int motorway, int expressway, int rural) {
+          		LIMITS.put(code, new int[] {motorway, expressway, rural});
+          	}
+
+          	public static float getCurrentMaxSpeed(@NonNull OsmandApplication app, @NonNull RouteCalculationResult route, int profile) {
+          		RouteSegmentResult res = route.getCurrentSegmentResult();
+          		if (res == null) {
+          			return route.getCurrentMaxSpeed(profile);
+          		}
+          		LatLon pos = res.getStartPoint();
+          		return getMaxSpeed(app, res.getObject(), res.isForwardDirection(), profile, pos.getLatitude(), pos.getLongitude());
+          	}
+
+          	public static float getMaxSpeed(@NonNull OsmandApplication app, @NonNull RouteDataObject ro, boolean forward,
+          	                                int profile, double lat, double lon) {
+          		float osmSpeed = ro.getMaximumSpeed(forward, profile);
+          		if (profile != RouteTypeRule.PROFILE_TRUCK || hasExplicitTruckSpeed(ro, forward)) {
+          			return osmSpeed;
+          		}
+          		int roadClass = getRoadClass(ro.getHighway());
+          		if (roadClass < 0) {
+          			return osmSpeed;
+          		}
+          		int[] limits = LIMITS.get(getCountryCode(app, lat, lon));
+          		if (limits == null || limits[roadClass] <= 0) {
+          			return osmSpeed;
+          		}
+          		float legal = limits[roadClass] / 3.6f;
+          		if (osmSpeed > 0) {
+          			return Math.min(osmSpeed, legal);
+          		}
+          		// no limit in the map: use the legal default only where it is unambiguous (not built-up areas)
+          		return roadClass == RURAL ? osmSpeed : legal;
+          	}
+
+          	private static boolean hasExplicitTruckSpeed(@NonNull RouteDataObject ro, boolean direction) {
+          		for (int type : ro.types) {
+          			RouteTypeRule r = ro.region.quickGetEncodingRule(type);
+          			boolean forwardDirection = r.isForward() > 0;
+          			if ((forwardDirection == direction || r.isForward() == 0) && r.maxSpeed(RouteTypeRule.PROFILE_TRUCK) > 0) {
+          				return true;
+          			}
+          		}
+          		return false;
+          	}
+
+          	private static int getRoadClass(@Nullable String highway) {
+          		if (highway == null) {
+          			return -1;
+          		}
+          		switch (highway) {
+          			case "motorway":
+          			case "motorway_link":
+          				return MOTORWAY;
+          			case "trunk":
+          			case "trunk_link":
+          				return EXPRESSWAY;
+          			case "primary":
+          			case "primary_link":
+          			case "secondary":
+          			case "secondary_link":
+          			case "tertiary":
+          			case "tertiary_link":
+          			case "unclassified":
+          				return RURAL;
+          			default:
+          				return -1;
+          		}
+          	}
+
+          	@Nullable
+          	private static String getCountryCode(@NonNull OsmandApplication app, double lat, double lon) {
+          		long now = System.currentTimeMillis();
+          		boolean moved = Double.isNaN(lastLat) || MapUtils.getDistance(lat, lon, lastLat, lastLon) > RECHECK_DISTANCE_M;
+          		if (moved || now - lastTime > RECHECK_TIME_MS) {
+          			startLookup(app, lat, lon, now);
+          		}
+          		return country;
+          	}
+
+          	private static void startLookup(@NonNull OsmandApplication app, double lat, double lon, long now) {
+          		if (!busy.compareAndSet(false, true)) {
+          			return;
+          		}
+          		lastLat = lat;
+          		lastLon = lon;
+          		lastTime = now;
+          		new Thread(() -> {
+          			try {
+          				Map.Entry<WorldRegion, BinaryMapDataObject> entry =
+          						app.getRegions().getSmallestBinaryMapDataObjectAt(new LatLon(lat, lon));
+          				country = entry != null ? codeOf(entry.getKey()) : null;
+          			} catch (Throwable e) {
+          				country = null;
+          			} finally {
+          				busy.set(false);
+          			}
+          		}, "TruckSpeedCountry").start();
+          	}
+
+          	@Nullable
+          	private static String codeOf(@NonNull WorldRegion region) {
+          		for (WorldRegion r = region; r != null; r = r.getSuperregion()) {
+          			String id = r.getRegionId() == null ? "" : r.getRegionId().toLowerCase(Locale.US);
+          			if (matches(id, "wallonia")) {
+          				return "BE-WAL";
+          			} else if (matches(id, "flanders")) {
+          				return "BE-VLG";
+          			} else if (matches(id, "scotland")) {
+          				return "GB-SCT";
+          			}
+          			for (String[] s : COUNTRY_SLUGS) {
+          				if (matches(id, s[0])) {
+          					return s[1];
+          				}
+          			}
+          		}
+          		return null;
+          	}
+
+          	private static boolean matches(@NonNull String id, @NonNull String slug) {
+          		return id.equals(slug) || id.startsWith(slug + "_") || id.endsWith("_" + slug) || id.contains("_" + slug + "_");
+          	}
+          }
+          TSL_EOF
+          cat > /tmp/p9.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java b/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          index 1b4cae3..325407d 100644
+          --- a/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          @@ -32,6 +32,7 @@ import net.osmand.plus.routing.AlarmInfoType;
+           import net.osmand.plus.routing.RouteCalculationResult;
+           import net.osmand.plus.routing.RouteDirectionInfo;
+           import net.osmand.plus.routing.RoutingHelper;
+          +import net.osmand.plus.routing.TruckSpeedLimits;
+           import net.osmand.plus.routing.VoiceRouter;
+           import net.osmand.plus.routing.data.AnnounceTimeDistances;
+           import net.osmand.plus.settings.backend.ApplicationMode;
+          @@ -243,7 +244,7 @@ public class WaypointHelper {
+           		}
+           		RoutingHelper routingHelper = app.getRoutingHelper();
+           		Location lastProjection = routingHelper == null ? null : routingHelper.getLastProjection();
+          -		float mxspeed = route.getCurrentMaxSpeed(appMode.getRouteTypeProfile());
+          +		float mxspeed = TruckSpeedLimits.getCurrentMaxSpeed(app, route, appMode.getRouteTypeProfile());
+           		float delta = settings.SPEED_LIMIT_EXCEED_KMH.get() / 3.6f;
+           		AlarmInfo speedAlarm = createSpeedAlarm(sc, mxspeed, lastProjection, delta);
+           		if (speedAlarm != null) {
+          @@ -336,7 +337,7 @@ public class WaypointHelper {
+           	public AlarmInfo getSpeedLimitAlarm(@NonNull SpeedConstants constants, boolean whenExceeded) {
+           		Location lastProjection = app.getRoutingHelper().getLastProjection();
+           		if (route != null) {
+          -			float maxSpeed = route.getCurrentMaxSpeed(appMode.getRouteTypeProfile());
+          +			float maxSpeed = TruckSpeedLimits.getCurrentMaxSpeed(app, route, appMode.getRouteTypeProfile());
+           			float delta = whenExceeded ? settings.SPEED_LIMIT_EXCEED_KMH.get() / 3.6f : maxSpeed * -1;
+           			return createSpeedAlarm(constants, maxSpeed, lastProjection, delta);
+           		}
+          @@ -345,7 +346,7 @@ public class WaypointHelper {
+           
+           	@Nullable
+           	public AlarmInfo calculateSpeedLimitAlarm(@NonNull RouteDataObject object, @NonNull Location location, @NonNull SpeedConstants constants, boolean whenExceeded) {
+          -		float maxSpeed = object.getMaximumSpeed(object.bearingVsRouteDirection(location), getSelectedRouteTypeProfile());
+          +		float maxSpeed = TruckSpeedLimits.getMaxSpeed(app, object, object.bearingVsRouteDirection(location), getSelectedRouteTypeProfile(), location.getLatitude(), location.getLongitude());
+           		float delta = whenExceeded ? settings.SPEED_LIMIT_EXCEED_KMH.get() / 3.6f : maxSpeed * -1;
+           		return createSpeedAlarm(constants, maxSpeed, location, delta);
+           	}
+          @@ -353,7 +354,7 @@ public class WaypointHelper {
+           	@Nullable
+           	public AlarmInfo calculateMostImportantAlarm(RouteDataObject ro, Location loc, MetricsConstants mc,
+           	                                             SpeedConstants sc, boolean showCameras) {
+          -		float maxSpeed = ro.getMaximumSpeed(ro.bearingVsRouteDirection(loc), getSelectedRouteTypeProfile());
+          +		float maxSpeed = TruckSpeedLimits.getMaxSpeed(app, ro, ro.bearingVsRouteDirection(loc), getSelectedRouteTypeProfile(), loc.getLatitude(), loc.getLongitude());
+           		float delta = settings.SPEED_LIMIT_EXCEED_KMH.get() / 3.6f;
+           		AlarmInfo speedAlarm = createSpeedAlarm(sc, maxSpeed, loc, delta);
+           		if (speedAlarm != null) {
+          diff --git a/OsmAnd/src/net/osmand/plus/routing/RoutingHelper.java b/OsmAnd/src/net/osmand/plus/routing/RoutingHelper.java
+          index 67c37e0..2d1841f 100644
+          --- a/OsmAnd/src/net/osmand/plus/routing/RoutingHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/routing/RoutingHelper.java
+          @@ -883,7 +883,7 @@ public class RoutingHelper {
+           	}
+           
+           	public synchronized float getCurrentMaxSpeed() {
+          -		return route.getCurrentMaxSpeed(getAppMode().getRouteTypeProfile());
+          +		return TruckSpeedLimits.getCurrentMaxSpeed(app, route, getAppMode().getRouteTypeProfile());
+           	}
+           
+           	@NonNull
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/MaxSpeedWidget.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/MaxSpeedWidget.java
+          index 33fc26f..1134a24 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/MaxSpeedWidget.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/MaxSpeedWidget.java
+          @@ -7,10 +7,12 @@ import android.view.View;
+           import androidx.annotation.NonNull;
+           import androidx.annotation.Nullable;
+           
+          +import net.osmand.Location;
+           import net.osmand.binary.RouteDataObject;
+           import net.osmand.plus.R;
+           import net.osmand.plus.activities.MapActivity;
+           import net.osmand.plus.base.MapViewTrackingUtilities;
+          +import net.osmand.plus.routing.TruckSpeedLimits;
+           import net.osmand.plus.utils.OsmAndFormatter;
+           import net.osmand.plus.utils.FormattedValue;
+           import net.osmand.plus.views.layers.base.OsmandMapLayer.DrawSettings;
+          @@ -58,7 +60,8 @@ public class MaxSpeedWidget extends SimpleWidget {
+           			RouteDataObject routeObject = locationProvider.getLastKnownRouteSegment();
+           			if (routeObject != null) {
+           				boolean direction = routeObject.bearingVsRouteDirection(locationProvider.getLastKnownLocation());
+          -				return routeObject.getMaximumSpeed(direction, settings.getApplicationMode().getRouteTypeProfile());
+          +				Location loc = locationProvider.getLastKnownLocation();
+          +				return TruckSpeedLimits.getMaxSpeed(app, routeObject, direction, settings.getApplicationMode().getRouteTypeProfile(), loc.getLatitude(), loc.getLongitude());
+           			}
+           		} else {
+           			return routingHelper.getCurrentMaxSpeed();
+          PATCH_EOF
+          git apply --verbose /tmp/p9.patch
+          cat > /tmp/p10.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/res/layout/speedometer_widget.xml b/OsmAnd/res/layout/speedometer_widget.xml
+          index f7cafe0..0a02467 100644
+          --- a/OsmAnd/res/layout/speedometer_widget.xml
+          +++ b/OsmAnd/res/layout/speedometer_widget.xml
+          @@ -6,68 +6,23 @@
+           	android:layout_height="wrap_content"
+           	android:clipChildren="false"
+           	android:clipToPadding="false"
+          -	android:orientation="horizontal"
+          +	android:orientation="vertical"
+           	android:paddingTop="@dimen/content_padding_half"
+           	android:paddingBottom="@dimen/content_padding_half"
+           	android:paddingHorizontal="@dimen/measurement_tool_menu_title_padding_bottom">
+           
+          -	<LinearLayout
+          -		android:id="@+id/speedometer_container"
+          -		android:layout_width="88dp"
+          -		android:layout_height="96dp"
+          -		android:layout_gravity="center_vertical|start"
+          -		android:background="@drawable/speedometer_shape"
+          -		android:elevation="2dp"
+          -		android:orientation="vertical"
+          -		android:paddingHorizontal="9dp"
+          -		android:paddingVertical="9dp">
+          -
+          -		<androidx.appcompat.widget.AppCompatTextView
+          -			android:id="@+id/speedometer_value"
+          -			android:layout_width="match_parent"
+          -			android:layout_height="0dp"
+          -			android:layout_gravity="start|top"
+          -			android:layout_weight="1"
+          -			android:autoSizeMaxTextSize="80sp"
+          -			android:autoSizeMinTextSize="12sp"
+          -			android:autoSizeStepGranularity="1sp"
+          -			android:autoSizeTextType="uniform"
+          -			android:ellipsize="none"
+          -			android:lines="1"
+          -			android:gravity="start|center_vertical"
+          -			android:includeFontPadding="false"
+          -			android:textColor="@color/widgettext_day"
+          -			android:textSize="36sp"
+          -			tools:text="85" />
+          -
+          -		<net.osmand.plus.widgets.TextViewEx
+          -			android:id="@+id/speedometer_units"
+          -			android:layout_width="match_parent"
+          -			android:layout_height="13dp"
+          -			android:layout_gravity="start"
+          -			android:gravity="top"
+          -			android:lines="1"
+          -			android:maxLines="1"
+          -			android:textAllCaps="true"
+          -			android:textColor="?android:textColorSecondary"
+          -			android:textSize="11dp"
+          -			tools:ignore="SpUsage"
+          -			tools:text="KM/H" />
+          -
+          -	</LinearLayout>
+          -
+           	<LinearLayout
+           		android:id="@+id/speed_limit_container"
+           		android:layout_width="72dp"
+           		android:layout_height="72dp"
+          -		android:layout_gravity="center"
+          +		android:layout_gravity="start"
+           		android:background="@drawable/speed_limit_shape"
+           		android:elevation="2dp"
+           		android:gravity="center"
+           		android:orientation="vertical"
+           		android:paddingHorizontal="9dp"
+           		android:paddingVertical="9dp"
+          -		android:translationX="-6dp"
+          +		android:layout_marginBottom="4dp"
+           		android:translationZ="2dp">
+           
+           		<TextView
+          @@ -102,4 +57,49 @@
+           
+           	</LinearLayout>
+           
+          +	<LinearLayout
+          +		android:id="@+id/speedometer_container"
+          +		android:layout_width="88dp"
+          +		android:layout_height="96dp"
+          +		android:layout_gravity="start"
+          +		android:background="@drawable/speedometer_shape"
+          +		android:elevation="2dp"
+          +		android:orientation="vertical"
+          +		android:paddingHorizontal="9dp"
+          +		android:paddingVertical="9dp">
+          +
+          +		<androidx.appcompat.widget.AppCompatTextView
+          +			android:id="@+id/speedometer_value"
+          +			android:layout_width="match_parent"
+          +			android:layout_height="0dp"
+          +			android:layout_gravity="start|top"
+          +			android:layout_weight="1"
+          +			android:autoSizeMaxTextSize="80sp"
+          +			android:autoSizeMinTextSize="12sp"
+          +			android:autoSizeStepGranularity="1sp"
+          +			android:autoSizeTextType="uniform"
+          +			android:ellipsize="none"
+          +			android:lines="1"
+          +			android:gravity="start|center_vertical"
+          +			android:includeFontPadding="false"
+          +			android:textColor="@color/widgettext_day"
+          +			android:textSize="36sp"
+          +			tools:text="85" />
+          +
+          +		<net.osmand.plus.widgets.TextViewEx
+          +			android:id="@+id/speedometer_units"
+          +			android:layout_width="match_parent"
+          +			android:layout_height="13dp"
+          +			android:layout_gravity="start"
+          +			android:gravity="top"
+          +			android:lines="1"
+          +			android:maxLines="1"
+          +			android:textAllCaps="true"
+          +			android:textColor="?android:textColorSecondary"
+          +			android:textSize="11dp"
+          +			tools:ignore="SpUsage"
+          +			tools:text="KM/H" />
+          +
+          +	</LinearLayout>
+          +
+           </net.osmand.plus.widgets.LinearLayoutEx>
+          \ No newline at end of file
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java
+          index 13960b1..f474e41 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java
+          @@ -249,7 +249,7 @@ public class SpeedometerWidget {
+           		cachedRegion = newDrivingRegion;
+           
+           		LinearLayout.LayoutParams speedLimitLayoutParams = (LinearLayout.LayoutParams) speedLimitContainer.getLayoutParams();
+          -		speedLimitLayoutParams.gravity = Gravity.CENTER;
+          +		speedLimitLayoutParams.gravity = Gravity.START;
+           		LinearLayout.LayoutParams speedometerLayoutParams = (LinearLayout.LayoutParams) speedometerContainer.getLayoutParams();
+           
+           		int speedLimitPaddingTop;
+          @@ -551,8 +551,10 @@ public class SpeedometerWidget {
+           		if (!drawBitmap) {
+           			float speedLimitCenterX = speedLimitContainer.getLeft() + (speedLimitContainer.getWidth() / 2f);
+           			float relativeCenterX = speedLimitCenterX - speedometerContainer.getLeft();
+          +			float speedLimitCenterY = speedLimitContainer.getTop() + (speedLimitContainer.getHeight() / 2f);
+          +			float relativeCenterY = speedLimitCenterY - speedometerContainer.getTop();
+           			if (animationDrawable != null) {
+          -				animationDrawable.setAnimationCenter(relativeCenterX, speedometerContainer.getHeight() / 2f);
+          +				animationDrawable.setAnimationCenter(relativeCenterX, relativeCenterY);
+           			}
+           		}
+           		int themeBg = ColorUtilities.getWidgetBackgroundColor(app, nightMode);
+          PATCH_EOF
+          git apply --verbose /tmp/p10.patch
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
