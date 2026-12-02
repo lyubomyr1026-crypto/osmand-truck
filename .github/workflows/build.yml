@@ -1,4 +1,3 @@
-
 name: Build OsmAnd Truck APK
 
 on:
@@ -58,231 +57,600 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    - name: Apply truck changes (parking widget)
+    - name: Apply truck changes (POI panel, full version, simplified menus, rest areas)
       working-directory: ./android
       run: |
-        set -e
-        mkdir -p OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets
-        cat > OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/ParkingAlongRouteWidget.java << 'JAVA_EOF'
-        package net.osmand.plus.views.mapwidgets.widgets;
+          set -e
+          mkdir -p OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets OsmAnd/res/values OsmAnd/res/values-uk
+          cat > OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/ParkingAlongRouteWidget.java <<'JAVA_EOF'
+          package net.osmand.plus.views.mapwidgets.widgets;
 
-        import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
+          import android.graphics.drawable.Drawable;
+          import android.view.View;
 
-        import android.view.View;
+          import androidx.annotation.NonNull;
+          import androidx.annotation.Nullable;
 
-        import androidx.annotation.NonNull;
-        import androidx.annotation.Nullable;
+          import net.osmand.plus.activities.MapActivity;
+          import net.osmand.plus.helpers.LocationPointWrapper;
+          import net.osmand.plus.helpers.WaypointHelper;
+          import net.osmand.plus.routepreparationmenu.ShowAlongTheRouteBottomSheet;
+          import net.osmand.plus.utils.FormattedValue;
+          import net.osmand.plus.utils.OsmAndFormatter;
+          import net.osmand.plus.utils.OsmAndFormatterParams;
+          import net.osmand.plus.views.layers.base.OsmandMapLayer.DrawSettings;
+          import net.osmand.plus.views.mapwidgets.WidgetType;
+          import net.osmand.plus.views.mapwidgets.WidgetsPanel;
 
-        import net.osmand.plus.activities.MapActivity;
-        import net.osmand.plus.helpers.LocationPointerHelper;
-        import net.osmand.plus.helpers.WaypointHelper;
-        import net.osmand.plus.routepreparationmenu.WaypointsFragment;
-        import net.osmand.plus.utils.OsmAndFormatter;
-        import net.osmand.plus.utils.OsmAndFormatterParams;
-        import net.osmand.plus.views.layers.base.OsmandMapLayer.DrawSettings;
-        import net.osmand.plus.views.mapwidgets.WidgetsPanel;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
 
-        import java.util.List;
+          /**
+           * One row of the "points of interest along the route" panel. Several instances
+           * (index 0..4) are placed one under another on the right panel; row N shows the
+           * N-th nearest POI ahead on the route (icon of its category + route distance).
+           * The POI categories are chosen in "Show along the route". Tap opens the full list.
+           */
+          public class ParkingAlongRouteWidget extends SimpleWidget {
 
-        public class ParkingAlongRouteWidget extends SimpleWidget {
+          	private static final long UPDATE_INTERVAL_MS = 2000;
 
-            private static final long UPDATE_INTERVAL_MS = 2000;
-            private long lastUpdateTime;
+          	private final int index;
+          	private long lastUpdateTime;
 
-            public ParkingAlongRouteWidget(@NonNull MapActivity mapActivity, @Nullable String customId,
-                                           @Nullable WidgetsPanel panel) {
-                super(mapActivity, PARKING_ALONG_ROUTE, customId, panel);
-            }
+          	public ParkingAlongRouteWidget(@NonNull MapActivity mapActivity, @NonNull WidgetType widgetType,
+          	                               @Nullable String customId, @Nullable WidgetsPanel panel, int index) {
+          		super(mapActivity, widgetType, customId, panel);
+          		this.index = index;
+          	}
 
-            @Override
-            protected void setupView(@NonNull View view) {
-                super.setupView(view);
-                setIcons(PARKING_ALONG_ROUTE);
-                setTextInfo(null, null);
-            }
+          	@Override
+          	protected void setupView(@NonNull View view) {
+          		super.setupView(view);
+          		setIcons(widgetType);
+          		setText(index == 0 ? NO_VALUE : null, null);
+          	}
 
-            @Override
-            protected View.OnClickListener getOnClickListener() {
-                return v -> WaypointsFragment.showInstance(mapActivity);
-            }
+          	@Override
+          	protected View.OnClickListener getOnClickListener() {
+          		return v -> ShowAlongTheRouteBottomSheet.showInstance(
+          				mapActivity.getSupportFragmentManager(), null, WaypointHelper.POI);
+          	}
 
-            @Override
-            protected void updateSimpleWidgetInfo(@Nullable DrawSettings drawSettings) {
-                long now = System.currentTimeMillis();
-                if (isUpdateNeeded() || now - lastUpdateTime > UPDATE_INTERVAL_MS) {
-                    lastUpdateTime = now;
-                    String parkingInfo = getNearestParkingsInfo();
-                    if (parkingInfo == null || parkingInfo.isEmpty()) {
-                        setText(NO_VALUE, null);
-                    } else {
-                        setText(parkingInfo, null);
-                    }
-                }
-            }
+          	@Override
+          	protected void updateSimpleWidgetInfo(@Nullable DrawSettings drawSettings) {
+          		long now = System.currentTimeMillis();
+          		if (isUpdateNeeded() || now - lastUpdateTime > UPDATE_INTERVAL_MS) {
+          			lastUpdateTime = now;
+          			updateRow();
+          		}
+          	}
 
-            private String getNearestParkingsInfo() {
-                WaypointHelper helper = app.getWaypointHelper();
-                if (helper.isRouteCalculated()) {
-                    List<LocationPointerHelper> points = helper.getWaypoints(WaypointHelper.POI);
-                    if (points != null && !points.isEmpty()) {
-                        StringBuilder sb = new StringBuilder();
-                        int count = 0;
-                        for (LocationPointerHelper point : points) {
-                            if (helper.isPointPassed(point)) {
-                                continue;
-                            }
-                            if (!isGoodParking(point)) {
-                                continue;
-                            }
-                            int distance = helper.getRouteDistance(point);
-                            if (distance >= 0) {
-                                String formatted = OsmAndFormatter.getFormattedDistanceValue(
-                                        distance, app, OsmAndFormatterParams.USE_LOWER_BOUNDS);
-                                if (count > 0) sb.append(" | ");
-                                sb.append(formatted);
-                                count++;
-                                if (count >= 5) break;
-                            }
-                        }
-                        return sb.toString();
-                    }
-                }
-                return null;
-            }
+          	private void updateRow() {
+          		WaypointHelper helper = app.getWaypointHelper();
+          		List<LocationPointWrapper> sorted = new ArrayList<>();
+          		if (helper.isRouteCalculated()) {
+          			for (LocationPointWrapper point : helper.getWaypoints(WaypointHelper.POI)) {
+          				if (!helper.isPointPassed(point) && helper.getRouteDistance(point) >= 0) {
+          					sorted.add(point);
+          				}
+          			}
+          			Collections.sort(sorted, (a, b) ->
+          					Integer.compare(helper.getRouteDistance(a), helper.getRouteDistance(b)));
+          		}
+          		if (index < sorted.size()) {
+          			LocationPointWrapper point = sorted.get(index);
+          			Drawable icon = point.getDrawable(mapActivity, app, nightMode);
+          			if (icon != null) {
+          				setImageDrawable(icon);
+          			} else {
+          				setIcons(widgetType);
+          			}
+          			FormattedValue formatted = OsmAndFormatter.getFormattedDistanceValue(
+          					helper.getRouteDistance(point), app, OsmAndFormatterParams.USE_LOWER_BOUNDS);
+          			setText(formatted.value, formatted.unit);
+          		} else {
+          			setIcons(widgetType);
+          			setText(index == 0 ? NO_VALUE : null, null);
+          		}
+          	}
 
-            private boolean isGoodParking(LocationPointerHelper point) {
-                double lat = point.getLatitude();
-                double lon = point.getLongitude();
-                List<net.osmand.binary.BinaryMapRouteReaderAdapter.RouteRegion> roads = 
-                        app.getRoutingHelper().getRouteProvider().getRoadsNear(lat, lon, 150);
-
-                boolean hasHighwayLink = false;
-                boolean hasMajorRoad = false;
-                boolean hasVillageRoad = false;
-
-                for (net.osmand.binary.BinaryMapRouteReaderAdapter.RouteRegion road : roads) {
-                    String roadType = road.getHighway();
-                    if (roadType != null) {
-                        if (roadType.contains("motorway_link") || roadType.contains("trunk_link")) {
-                            hasHighwayLink = true;
-                        } else if (roadType.contains("motorway") || roadType.contains("trunk") || roadType.contains("primary")) {
-                            hasMajorRoad = true;
-                        } else if (roadType.contains("residential") || roadType.contains("unclassified") || 
-                                   roadType.contains("track") || roadType.contains("living_street")) {
-                            hasVillageRoad = true;
-                        }
-                    }
-                }
-                if (hasHighwayLink) return true;
-                if (hasMajorRoad && !hasVillageRoad) return true;
-                return false;
-            }
-
-            @Override
-            public boolean isMetricSystemDependent() {
-                return true;
-            }
-        }
-        JAVA_EOF
-
-        cat > OsmAnd/res/values/strings.xml << 'EOF'
-        <resources>
-            <string name="parking_along_route">POI along the route</string>
-            <string name="parking_along_route_widget_desc">Show the nearest parking spots with easy access</string>
-        </resources>
-        EOF
-
-        cat > OsmAnd/res/values-uk/strings.xml << 'EOF'
-        <resources>
-            <string name="parking_along_route">Парковки на маршруті</string>
-            <string name="parking_along_route_widget_desc">Показує найближчі парковки зі зручним з'їздом</string>
-        </resources>
-        EOF
-
-        PATCH_FILE="/tmp/parking.patch"
-        cat > $PATCH_FILE << 'EOF'
-        --- a/OsmAnd/src/net/osmand/plus/settings/backend/widgets/AvailabilityHelper.java
-        +++ b/OsmAnd/src/net/osmand/plus/settings/backend/widgets/AvailabilityHelper.java
-        @@ -33,6 +33,7 @@
-         import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
-        +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
-         
-        @@ -164,6 +165,7 @@ public class WidgetsAvailabilityHelper {
-             // all -> null everywhere
-             registerWidgetAvailability(SIDE_MARKER_1, all);
-             registerWidgetAvailability(SIDE_MARKER_2, all);
-        +    registerWidgetAvailability(PARKING_ALONG_ROUTE, all);
-             registerWidgetAvailability(GPS_INFO, all);
-             registerWidgetAvailability(BATTERY, all);
-             registerWidgetAvailability(RELATIVE_BEARING, all);
-        --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetFactory.java
-        +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetFactory.java
-        @@ -67,6 +67,8 @@ public class MapWidgetFactory {
-                 case SIDE_MARKER_2:
-                     MapMarkerSideWidget secondMarkerState = new MapMarkerSideWidget(app, customId, panel, SIDE_MARKER_2);
-                     return new MapMarkerSideWidget(app, customId, panel, SIDE_MARKER_2);
-        +        case PARKING_ALONG_ROUTE:
-        +            return new ParkingAlongRouteWidget(mapActivity, customId, panel);
-                 case RELATIVE_BEARING:
-                     return new RelativeBearingWidget(mapActivity, customId, panel);
-                 case MAGNETIC_BEARING:
-        --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
-        +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
-        @@ -68,6 +68,7 @@ public enum WidgetType {
-             TIME_TO_DESTINATION(TimeToDestinationWidget.class, R.string.map_widget_time_to_destination, R.string.map_widget_time_to_destination_desc, R.drawable.widget_time_to_destination, 0, WidgetGroup.MAP_MARKERS),
-             SIDE_MARKER_1(SideMarkerWidget.class, R.string.map_widget_side_marker_1, R.string.map_widget_side_marker_desc, R.drawable.widget_side_marker_1, 0, WidgetGroup.MAP_MARKERS),
-             SIDE_MARKER_2(SideMarkerWidget.class, R.string.map_widget_side_marker_2, R.string.map_widget_side_marker_desc, R.drawable.widget_side_marker_2, 0, WidgetGroup.MAP_MARKERS),
-        +    PARKING_ALONG_ROUTE(ParkingAlongRouteWidget.class, R.string.parking_along_route, R.string.parking_along_route_widget_desc, R.drawable.widget_parking, 0, WidgetGroup.MAP_MARKERS),
-             RELATIVE_BEARING(RelativeBearingWidget.class, R.string.relative_bearing, R.string.relative_bearing_desc, R.drawable.widget_relative_bearing, 0, WidgetGroup.BEARING),
-             MAGNETIC_BEARING(MagneticBearingWidget.class, R.string.magnetic_bearing, R.string.magnetic_bearing_desc, R.drawable.widget_magnetic_bearing, 0, WidgetGroup.BEARING),
-        --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/WidgetsInitializer.java
-        +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/WidgetsInitializer.java
-        @@ -24,6 +24,7 @@
-         import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
-        +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
-         import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
-         
-        @@ -124,6 +125,7 @@ public class WidgetsInitializer {
-             addWidgetInfo(TIME_TO_DESTINATION);
-             addWidgetInfo(SIDE_MARKER_1);
-             addWidgetInfo(SIDE_MARKER_2);
-        +    addWidgetInfo(PARKING_ALONG_ROUTE);
-             addWidgetInfo(COURSE);
-             addWidgetInfo(GPS_INFO);
-             addWidgetInfo(CURRENT_TIME);
-        EOF
-
-        git apply --verbose /tmp/parking.patch
+          	@Override
+          	public boolean isMetricSystemDepended() {
+          		return true;
+          	}
+          }
+          JAVA_EOF
+          cat > OsmAnd/res/values/truck_strings.xml <<'EN_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="parking_along_route">Nearest POI along the route</string>
+              <string name="parking_along_route_widget_desc">Shows the distance along the route to the nearest point of interest (choose parking in \"Show along the route\"). Tap to open the full list.</string>
+              <string name="parking_along_route_2">POI along the route #2</string>
+              <string name="parking_along_route_3">POI along the route #3</string>
+              <string name="parking_along_route_4">POI along the route #4</string>
+              <string name="parking_along_route_5">POI along the route #5</string>
+          </resources>
+          EN_EOF
+          cat > OsmAnd/res/values-uk/truck_strings.xml <<'UK_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="parking_along_route">Найближчий паркінг на маршруті</string>
+              <string name="parking_along_route_widget_desc">Показує відстань по маршруту до найближчої точки інтересу (паркінг обирається в «Показати вздовж маршруту»). Торкніться, щоб відкрити повний список.</string>
+              <string name="parking_along_route_2">Точка на маршруті №2</string>
+              <string name="parking_along_route_3">Точка на маршруті №3</string>
+              <string name="parking_along_route_4">Точка на маршруті №4</string>
+              <string name="parking_along_route_5">Точка на маршруті №5</string>
+          </resources>
+          UK_EOF
+          cat > /tmp/p1.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          index ff83bb7..bcc8708 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          @@ -33,6 +33,11 @@ import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_2;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_3;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_4;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_5;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
+          @@ -164,6 +169,16 @@ public class WidgetsAvailabilityHelper {
+           		// all = null everything
+           		regWidgetAvailability(SIDE_MARKER_1, all);
+           		regWidgetAvailability(SIDE_MARKER_2, all);
+          +		regWidgetAvailability(PARKING_ALONG_ROUTE, all);
+          +		regWidgetVisibility(PARKING_ALONG_ROUTE, TRUCK);
+          +		regWidgetAvailability(PARKING_ALONG_ROUTE_2, all);
+          +		regWidgetVisibility(PARKING_ALONG_ROUTE_2, TRUCK);
+          +		regWidgetAvailability(PARKING_ALONG_ROUTE_3, all);
+          +		regWidgetVisibility(PARKING_ALONG_ROUTE_3, TRUCK);
+          +		regWidgetAvailability(PARKING_ALONG_ROUTE_4, all);
+          +		regWidgetVisibility(PARKING_ALONG_ROUTE_4, TRUCK);
+          +		regWidgetAvailability(PARKING_ALONG_ROUTE_5, all);
+          +		regWidgetVisibility(PARKING_ALONG_ROUTE_5, TRUCK);
+           		regWidgetAvailability(GPS_INFO, all);
+           		regWidgetAvailability(BATTERY, all);
+           		regWidgetAvailability(RELATIVE_BEARING, all);
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java
+          index 479d4a7..907cdf0 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetsFactory.java
+          @@ -67,6 +67,16 @@ public class MapWidgetsFactory {
+           			case SIDE_MARKER_2:
+           				MapMarkerSideWidgetState secondMarkerState = new MapMarkerSideWidgetState(app, customId, false);
+           				return new MapMarkerSideWidget(mapActivity, secondMarkerState, customId, panel);
+          +			case PARKING_ALONG_ROUTE:
+          +				return new ParkingAlongRouteWidget(mapActivity, widgetType, customId, panel, 0);
+          +			case PARKING_ALONG_ROUTE_2:
+          +				return new ParkingAlongRouteWidget(mapActivity, widgetType, customId, panel, 1);
+          +			case PARKING_ALONG_ROUTE_3:
+          +				return new ParkingAlongRouteWidget(mapActivity, widgetType, customId, panel, 2);
+          +			case PARKING_ALONG_ROUTE_4:
+          +				return new ParkingAlongRouteWidget(mapActivity, widgetType, customId, panel, 3);
+          +			case PARKING_ALONG_ROUTE_5:
+          +				return new ParkingAlongRouteWidget(mapActivity, widgetType, customId, panel, 4);
+           			case RELATIVE_BEARING:
+           				return new BearingWidget(mapActivity, BearingType.RELATIVE_BEARING, customId, panel);
+           			case MAGNETIC_BEARING:
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
+          index 2c5277b..f549c33 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
+          @@ -66,6 +66,11 @@ public enum WidgetType {
+           	TIME_TO_DESTINATION("time_to_destination", R.string.map_widget_time_to_destination, R.string.time_to_destination_widget_desc, R.drawable.widget_time_to_distance_day, R.drawable.widget_time_to_distance_night, 0, WidgetGroup.NAVIGATION_POINTS, RIGHT),
+           
+           	SIDE_MARKER_1("map_marker_1st", R.string.marker_1st, R.string.first_marker_widget_desc, R.drawable.widget_marker_day, R.drawable.widget_marker_night, 0, WidgetGroup.MAP_MARKERS, RIGHT),
+          +	PARKING_ALONG_ROUTE("parking_along_route", R.string.parking_along_route, R.string.parking_along_route_widget_desc, R.drawable.widget_parking_day, R.drawable.widget_parking_night, 0, null, RIGHT),
+          +	PARKING_ALONG_ROUTE_2("parking_along_route_2", R.string.parking_along_route_2, R.string.parking_along_route_widget_desc, R.drawable.widget_parking_day, R.drawable.widget_parking_night, 0, null, RIGHT),
+          +	PARKING_ALONG_ROUTE_3("parking_along_route_3", R.string.parking_along_route_3, R.string.parking_along_route_widget_desc, R.drawable.widget_parking_day, R.drawable.widget_parking_night, 0, null, RIGHT),
+          +	PARKING_ALONG_ROUTE_4("parking_along_route_4", R.string.parking_along_route_4, R.string.parking_along_route_widget_desc, R.drawable.widget_parking_day, R.drawable.widget_parking_night, 0, null, RIGHT),
+          +	PARKING_ALONG_ROUTE_5("parking_along_route_5", R.string.parking_along_route_5, R.string.parking_along_route_widget_desc, R.drawable.widget_parking_day, R.drawable.widget_parking_night, 0, null, RIGHT),
+           	SIDE_MARKER_2("map_marker_2nd", R.string.marker_2nd, R.string.second_marker_widget_desc, R.drawable.widget_marker_day, R.drawable.widget_marker_night, 0, WidgetGroup.MAP_MARKERS, RIGHT),
+           
+           	RELATIVE_BEARING("relative_bearing", R.string.map_widget_bearing, R.string.relative_bearing_widget_desc, R.drawable.widget_relative_bearing_day, R.drawable.widget_relative_bearing_night, 0, WidgetGroup.BEARING, RIGHT),
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java
+          index 5fe5bb3..dfeccde 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetsInitializer.java
+          @@ -24,6 +24,11 @@ import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_2;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_3;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_4;
+          +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE_5;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
+           import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
+          @@ -124,6 +129,11 @@ public class WidgetsInitializer {
+           		addWidgetInfo(TIME_TO_DESTINATION);
+           		addWidgetInfo(SIDE_MARKER_1);
+           		addWidgetInfo(SIDE_MARKER_2);
+          +		addWidgetInfo(PARKING_ALONG_ROUTE);
+          +		addWidgetInfo(PARKING_ALONG_ROUTE_2);
+          +		addWidgetInfo(PARKING_ALONG_ROUTE_3);
+          +		addWidgetInfo(PARKING_ALONG_ROUTE_4);
+          +		addWidgetInfo(PARKING_ALONG_ROUTE_5);
+           		addWidgetInfo(SUNRISE);
+           		addWidgetInfo(SUNSET);
+           		addWidgetInfo(SUN_POSITION);
+          PATCH_EOF
+          git apply --verbose /tmp/p1.patch
+          cat > /tmp/p2.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/AndroidManifest-androidFull.xml b/OsmAnd/AndroidManifest-androidFull.xml
+          index 239f5b5..8e797a7 100644
+          --- a/OsmAnd/AndroidManifest-androidFull.xml
+          +++ b/OsmAnd/AndroidManifest-androidFull.xml
+          @@ -4,4 +4,11 @@
+           
+               <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+           
+          +    <application>
+          +        <provider
+          +            android:name="androidx.core.content.FileProvider"
+          +            android:authorities="net.osmand.plus.truck.fileprovider"
+          +            tools:replace="android:authorities"/>
+          +    </application>
+          +
+           </manifest>
+          diff --git a/OsmAnd/build.gradle b/OsmAnd/build.gradle
+          index b9ce0b3..fab399b 100644
+          --- a/OsmAnd/build.gradle
+          +++ b/OsmAnd/build.gradle
+          @@ -126,8 +126,8 @@ android {
+           		}
+           		androidFull {
+           			dimension "version"
+          -			applicationId "net.osmand.plus"
+          -			resValue "string", "app_name", "OsmAnd~"
+          +			applicationId "net.osmand.plus.truck"
+          +			resValue "string", "app_name", "OsmAnd~ Truck"
+           			resValue "string", "app_edition", System.getenv("APP_EDITION") ? System.getenv("APP_EDITION") : ""
+           		}
+           		gplayFree {
+          PATCH_EOF
+          git apply --verbose /tmp/p2.patch
+          cat > /tmp/p3.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/routepreparationmenu/ShowAlongTheRouteBottomSheet.java b/OsmAnd/src/net/osmand/plus/routepreparationmenu/ShowAlongTheRouteBottomSheet.java
+          index d992db6..8ab099d 100644
+          --- a/OsmAnd/src/net/osmand/plus/routepreparationmenu/ShowAlongTheRouteBottomSheet.java
+          +++ b/OsmAnd/src/net/osmand/plus/routepreparationmenu/ShowAlongTheRouteBottomSheet.java
+          @@ -384,7 +384,7 @@ public class ShowAlongTheRouteBottomSheet extends MenuBottomSheetDialogFragment
+           				TextView radiusEx = v.findViewById(R.id.descriptionEx);
+           				radiusEx.setText(descEx);
+           				v.findViewById(R.id.secondCellContainer).setOnClickListener(view -> mapActivity.getMapLayers()
+          -						.showSingleChoicePoiFilterDialog(mapActivity, () -> enableType(WaypointHelper.POI, true)));
+          +						.showMultiChoicePoiFilterDialog(mapActivity, () -> enableType(WaypointHelper.POI, true)));
+           				TextView radius = v.findViewById(R.id.description);
+           				radius.setText(OsmAndFormatter.getFormattedDistance(waypointHelper.getSearchDeviationRadius(type), app));
+           				v.findViewById(R.id.firstCellContainer).setOnClickListener(view -> selectDifferentRadius(type));
+          @@ -401,7 +401,7 @@ public class ShowAlongTheRouteBottomSheet extends MenuBottomSheetDialogFragment
+           
+           	private void selectPoi(int type, boolean enable) {
+           		if (!app.getPoiFilters().isPoiFilterSelected(PoiUIFilter.CUSTOM_FILTER_ID)) {
+          -			mapActivity.getMapLayers().showSingleChoicePoiFilterDialog(mapActivity,
+          +			mapActivity.getMapLayers().showMultiChoicePoiFilterDialog(mapActivity,
+           					() -> {
+           						if (app.getPoiFilters().isShowingAnyPoi()) {
+           							enableType(type, enable);
+          PATCH_EOF
+          git apply --verbose /tmp/p3.patch
+          cat > /tmp/p4.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          index 1377f9a..5853d32 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          @@ -1017,7 +1017,7 @@ public class OsmandSettings {
+           
+           	public final CommonPreference<Integer> NUMBER_OF_STARTS_FIRST_XMAS_SHOWN = new IntPreference(this, "number_of_starts_first_xmas_shown", 0).makeGlobal();
+           
+          -	public final OsmandPreference<String> AVAILABLE_APP_MODES = new StringPreference(this, "available_application_modes", "car,bicycle,pedestrian,public_transport,") {
+          +	public final OsmandPreference<String> AVAILABLE_APP_MODES = new StringPreference(this, "available_application_modes", "truck,car,") {
+           
+           		@Override
+           		public void readFromJson(JSONObject json, ApplicationMode appMode) throws JSONException {
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java b/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
+          index 5879bba..78839cd 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/fragments/BaseSettingsFragment.java
+          @@ -138,6 +138,7 @@ public abstract class BaseSettingsFragment extends PreferenceFragmentCompat impl
+           				PreferenceScreen preferenceScreen = prefManager.inflateFromResource(prefManager.getContext(), currentScreenType.preferencesResId, null);
+           				if (prefManager.setPreferences(preferenceScreen)) {
+           					setupPreferences();
+          +					hideUnneededPreferences();
+           					registerPreferences(preferenceScreen);
+           				}
+           			} else {
+          @@ -605,6 +606,29 @@ public abstract class BaseSettingsFragment extends PreferenceFragmentCompat impl
+           		preferenceScreen.addPreference(preference);
+           	}
+           
+          +	private static final String[] HIDDEN_PREFERENCES = {
+          +			// main settings
+          +			"backup_and_restore", "purchases_settings",
+          +			// profile settings
+          +			"free_favorites_backup_card", "free_favorites_backup_card_divider", "profile_appearance",
+          +			"ui_customization", "plugin_settings", "settings_actions", "copy_profile_settings", "export_profile",
+          +			// navigation settings
+          +			"navigation_type", "customize_route_line", "detailed_track_guidance",
+          +			// global settings
+          +			"send_anonymous_data", "send_unique_user_identifier", "privacy_and_security", "history",
+          +			"enable_proxy", "legal", "speed_cameras_uninstalled", "media_storage",
+          +			"dialogs_and_notifications", "auto_backup_enabled"
+          +	};
+          +
+          +	private void hideUnneededPreferences() {
+          +		for (String key : HIDDEN_PREFERENCES) {
+          +			androidx.preference.Preference preference = findPreference(key);
+          +			if (preference != null) {
+          +				preference.setVisible(false);
+          +			}
+          +		}
+          +	}
+          +
+           	private void updatePreferencesScreen() {
+           		if (getSelectedAppMode() != null && currentScreenType != null) {
+           			int resId = currentScreenType.preferencesResId;
+          @@ -612,6 +636,7 @@ public abstract class BaseSettingsFragment extends PreferenceFragmentCompat impl
+           				addPreferencesFromResource(resId);
+           			}
+           			setupPreferences();
+          +			hideUnneededPreferences();
+           			registerPreferences(getPreferenceScreen());
+           		}
+           	}
+          PATCH_EOF
+          git apply --verbose /tmp/p4.patch
+          cat > /tmp/p5.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/res/xml/settings_main_screen.xml b/OsmAnd/res/xml/settings_main_screen.xml
+          index 7075f83..448a5a7 100644
+          --- a/OsmAnd/res/xml/settings_main_screen.xml
+          +++ b/OsmAnd/res/xml/settings_main_screen.xml
+          @@ -19,6 +19,7 @@
+           
+           	<Preference
+           		android:key="backup_and_restore"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_with_descr"
+           		android:persistent="false"
+           		android:title="@string/osmand_cloud"
+          @@ -31,6 +32,7 @@
+           
+           	<Preference
+           		android:key="purchases_settings"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_with_descr"
+           		android:persistent="false"
+           		android:title="@string/purchases"
+          @@ -64,6 +66,7 @@
+           
+           	<Preference
+           		android:key="create_profile"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_button"
+           		android:persistent="false"
+           		android:title="@string/new_profile"
+          @@ -71,6 +74,7 @@
+           
+           	<Preference
+           		android:key="reorder_profiles"
+          +		app:isPreferenceVisible="false"
+           		android:layout="@layout/preference_button"
+           		android:persistent="false"
+           		android:title="@string/reorder_profiles"
+          diff --git a/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java b/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java
+          index aad33b4..e5ed121 100644
+          --- a/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java
+          +++ b/OsmAnd/src/net/osmand/plus/activities/MapActivityActions.java
+          @@ -424,7 +424,7 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_MAP_MARKERS_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_MAP_MARKERS_ID)
+           				.setTitleId(R.string.map_markers, activity)
+           				.setIcon(R.drawable.ic_action_flag)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -432,9 +432,9 @@ public class MapActivityActions extends MapActions {
+           					MapActivity.clearPrevActivityIntent();
+           					MapMarkersDialogFragment.showInstance(activity);
+           					return true;
+          -				}));
+          +				})); }
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_MY_PLACES_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_MY_PLACES_ID)
+           				.setTitleId(R.string.shared_string_my_places, activity)
+           				.setIcon(R.drawable.ic_action_favorite)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -444,7 +444,7 @@ public class MapActivityActions extends MapActions {
+           					newIntent.setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+           					activity.startActivity(newIntent);
+           					return true;
+          -				}));
+          +				})); }
+           
+           		addMyPlacesTabToDrawer(activity, adapter, R.string.shared_string_my_favorites,
+           				R.drawable.ic_action_folder_favorites, DRAWER_FAVORITES_ID);
+          @@ -459,7 +459,7 @@ public class MapActivityActions extends MapActions {
+           					R.drawable.ic_action_folder_osm_notes, DRAWER_OSM_EDITS_ID);
+           		}
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_BACKUP_RESTORE_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_BACKUP_RESTORE_ID)
+           				.setTitleId(R.string.backup_and_restore, activity)
+           				.setIcon(R.drawable.ic_action_cloud_upload)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -470,7 +470,7 @@ public class MapActivityActions extends MapActions {
+           						BackupAuthorizationFragment.showInstance(activity.getSupportFragmentManager());
+           					}
+           					return true;
+          -				}));
+          +				})); }
+           
+           		adapter.addItem(new ContextMenuItem(DRAWER_SEARCH_ID)
+           				.setTitleId(R.string.search_button, activity)
+          @@ -483,7 +483,7 @@ public class MapActivityActions extends MapActions {
+           
+           		OsmandMonitoringPlugin monitoringPlugin = PluginsHelper.getActivePlugin(OsmandMonitoringPlugin.class);
+           		if (monitoringPlugin != null) {
+          -			adapter.addItem(new ContextMenuItem(DRAWER_TRIP_RECORDING_ID)
+          +			if (false) { adapter.addItem(new ContextMenuItem(DRAWER_TRIP_RECORDING_ID)
+           					.setTitleId(R.string.map_widget_monitoring, activity)
+           					.setIcon(R.drawable.ic_action_track_recordable)
+           					.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -491,7 +491,7 @@ public class MapActivityActions extends MapActions {
+           						MapActivity.clearPrevActivityIntent();
+           						monitoringPlugin.askShowTripRecordingDialog(activity);
+           						return true;
+          -					}));
+          +					})); }
+           		}
+           
+           		adapter.addItem(new ContextMenuItem(DRAWER_DIRECTIONS_ID)
+          @@ -531,15 +531,15 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_LIVE_UPDATES_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_LIVE_UPDATES_ID)
+           				.setTitleId(R.string.live_updates, activity)
+           				.setIcon(R.drawable.ic_action_map_update)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+           					LiveUpdatesFragment.showInstance(activity.getSupportFragmentManager(), null);
+           					return true;
+          -				}));
+          +				})); }
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_TRAVEL_GUIDES_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_TRAVEL_GUIDES_ID)
+           				.setTitle(app.getString(R.string.ltr_or_rtl_combine_with_brackets,
+           						getString(R.string.shared_string_travel_guides), getString(R.string.shared_string_beta)))
+           				.setIcon(R.drawable.ic_action_travel)
+          @@ -555,15 +555,15 @@ public class MapActivityActions extends MapActions {
+           						activity.startActivity(intent);
+           					}
+           					return true;
+          -				}));
+          +				})); }
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_MEASURE_DISTANCE_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_MEASURE_DISTANCE_ID)
+           				.setTitleId(R.string.plan_route, activity)
+           				.setIcon(R.drawable.ic_action_plan_route)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+           					StartPlanRouteBottomSheet.showInstance(activity.getSupportFragmentManager());
+           					return true;
+          -				}));
+          +				})); }
+           
+           		app.getAidlApi().registerNavDrawerItems(activity, adapter);
+           
+          @@ -580,14 +580,14 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_PLUGINS_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_PLUGINS_ID)
+           				.setTitleId(R.string.prefs_plugins, activity)
+           				.setIcon(R.drawable.ic_extension_dark)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+           					app.logEvent("drawer_plugins_open");
+           					PluginsFragment.showInstance(activity.getSupportFragmentManager());
+           					return true;
+          -				}));
+          +				})); }
+           
+           		adapter.addItem(new ContextMenuItem(DRAWER_SETTINGS_ID)
+           				.setTitle(getString(R.string.shared_string_settings))
+          @@ -598,7 +598,7 @@ public class MapActivityActions extends MapActions {
+           					return true;
+           				}));
+           
+          -		adapter.addItem(new ContextMenuItem(DRAWER_HELP_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_HELP_ID)
+           				.setTitleId(R.string.shared_string_help, activity)
+           				.setIcon(R.drawable.ic_action_help)
+           				.setListener((uiAdapter, view, item, isChecked) -> {
+          @@ -607,7 +607,7 @@ public class MapActivityActions extends MapActions {
+           					intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+           					activity.startActivity(intent);
+           					return true;
+          -				}));
+          +				})); }
+           
+           		//////////// Others
+           		PluginsHelper.registerOptionsMenu(activity, adapter);
+          @@ -698,7 +698,7 @@ public class MapActivityActions extends MapActions {
+           		if (!DiscountHelper.shouldShowCurrentSaleInDrawer(app)) {
+           			return;
+           		}
+          -		adapter.addItem(new ContextMenuItem(DRAWER_SALE_ID)
+          +		if (false) { adapter.addItem(new ContextMenuItem(DRAWER_SALE_ID)
+           				.setLayout(R.layout.drawer_sale_list_item)
+           				.setTitle(DiscountHelper.getCurrentSaleTitle())
+           				.setSecondaryDescription(DiscountHelper.getCurrentSaleDiscount(app, nightMode, true))
+          @@ -709,7 +709,7 @@ public class MapActivityActions extends MapActions {
+           					activity.closeDrawer();
+           					DiscountHelper.openCurrentSale(activity);
+           					return true;
+          -				}));
+          +				})); }
+           	}
+           
+           	@NonNull
+          PATCH_EOF
+          git apply --verbose /tmp/p5.patch
+          cat > /tmp/p6.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java b/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java
+          index cf3b3e1..a5dc2b2 100644
+          --- a/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/poi/PoiFiltersHelper.java
+          @@ -282,6 +282,21 @@ public class PoiFiltersHelper {
+           			for (AbstractPoiType t : poiTypes.getTopVisibleFilters()) {
+           				filters.add(new PoiUIFilter(t, app, ""));
+           			}
+          +			// truck: rest areas (highway=rest_area) as a separate standard filter
+          +			AbstractPoiType restArea = poiTypes.getAnyPoiTypeByKey("rest_area");
+          +			if (restArea != null) {
+          +				PoiUIFilter restAreaFilter = new PoiUIFilter(restArea, app, "");
+          +				boolean exists = false;
+          +				for (PoiUIFilter existing : filters) {
+          +					if (existing.getFilterId().equals(restAreaFilter.getFilterId())) {
+          +						exists = true;
+          +						break;
+          +					}
+          +				}
+          +				if (!exists) {
+          +					filters.add(restAreaFilter);
+          +				}
+          +			}
+           			PluginsHelper.registerPoiFilters(filters);
+           			cacheTopStandardFilters = filters;
+           		}
+          PATCH_EOF
+          git apply --verbose /tmp/p6.patch
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
       run: chmod +x gradlew
-      
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
-
-    - name: Auto Bump versionCode
-      run: echo "APK_NUMBER_VERSION=$(( ${{ github.run_number }} + 10000 ))" >> $GITHUB_ENV
-
-    - name: Build with Gradle
+    - name: Build with Gradle (3D version, OpenGL)
       working-directory: ./android
-      env:
-        APK_NUMBER_VERSION: ${{ env.APK_NUMBER_VERSION }}
-      run: ./gradlew assembleNightlyFreeOpenglFatDebug -x test -Dorg.gradle.check=false
-
+      run: ./gradlew assembleAndroidFullOpenglFatDebug -x :OsmAnd-java:test
     - name: Archive APK
+      if: always()
       uses: actions/upload-artifact@v7
       with:
         name: osmand-truck-apk
