@@ -1,3 +1,4 @@
+
 name: Build OsmAnd Truck APK
 
 on:
@@ -81,7 +82,6 @@ jobs:
         import net.osmand.plus.views.layers.base.OsmandMapLayer.DrawSettings;
         import net.osmand.plus.views.mapwidgets.WidgetsPanel;
 
-        import java.util.ArrayList;
         import java.util.List;
 
         public class ParkingAlongRouteWidget extends SimpleWidget {
@@ -111,9 +111,7 @@ jobs:
                 long now = System.currentTimeMillis();
                 if (isUpdateNeeded() || now - lastUpdateTime > UPDATE_INTERVAL_MS) {
                     lastUpdateTime = now;
-                    
                     String parkingInfo = getNearestParkingsInfo();
-                    
                     if (parkingInfo == null || parkingInfo.isEmpty()) {
                         setText(NO_VALUE, null);
                     } else {
@@ -133,12 +131,9 @@ jobs:
                             if (helper.isPointPassed(point)) {
                                 continue;
                             }
-                            
-                            // --- ОСЬ ТУТ НАШ ФІЛЬТР ---
                             if (!isGoodParking(point)) {
-                                continue; 
+                                continue;
                             }
-                            
                             int distance = helper.getRouteDistance(point);
                             if (distance >= 0) {
                                 String formatted = OsmAndFormatter.getFormattedDistanceValue(
@@ -155,46 +150,31 @@ jobs:
                 return null;
             }
 
-            // --- МЕТОД ПЕРЕВІРКИ: ЧИ Є З'ЇЗД, А НЕ СЕЛО ---
             private boolean isGoodParking(LocationPointerHelper point) {
-                // Отримуємо координати парковки
                 double lat = point.getLatitude();
                 double lon = point.getLongitude();
-
-                // Отримуємо всі дороги в радіусі 150 метрів від парковки
                 List<net.osmand.binary.BinaryMapRouteReaderAdapter.RouteRegion> roads = 
                         app.getRoutingHelper().getRouteProvider().getRoadsNear(lat, lon, 150);
 
-                boolean hasHighwayLink = false; // З'їзд з автобану
-                boolean hasMajorRoad = false;   // Велика дорога
-                boolean hasVillageRoad = false; // Сільська вулиця
+                boolean hasHighwayLink = false;
+                boolean hasMajorRoad = false;
+                boolean hasVillageRoad = false;
 
                 for (net.osmand.binary.BinaryMapRouteReaderAdapter.RouteRegion road : roads) {
                     String roadType = road.getHighway();
-                    
                     if (roadType != null) {
                         if (roadType.contains("motorway_link") || roadType.contains("trunk_link")) {
-                            hasHighwayLink = true; // Знайшли з'їзд!
+                            hasHighwayLink = true;
                         } else if (roadType.contains("motorway") || roadType.contains("trunk") || roadType.contains("primary")) {
-                            hasMajorRoad = true;   // Знайшли велику дорогу
+                            hasMajorRoad = true;
                         } else if (roadType.contains("residential") || roadType.contains("unclassified") || 
                                    roadType.contains("track") || roadType.contains("living_street")) {
-                            hasVillageRoad = true; // Знайшли село
+                            hasVillageRoad = true;
                         }
                     }
                 }
-
-                // ЛОГІКА ФІЛЬТРА:
-                // 1. Якщо є з'їзд з автобану — беремо завжди.
-                if (hasHighwayLink) {
-                    return true;
-                }
-                // 2. Якщо є велика дорога, але немає сільських вулиць поруч — беремо.
-                if (hasMajorRoad && !hasVillageRoad) {
-                    return true;
-                }
-                
-                // 3. В інших випадках (село, ліс, поле) — відкидаємо.
+                if (hasHighwayLink) return true;
+                if (hasMajorRoad && !hasVillageRoad) return true;
                 return false;
             }
 
@@ -224,6 +204,9 @@ jobs:
         --- a/OsmAnd/src/net/osmand/plus/settings/backend/widgets/AvailabilityHelper.java
         +++ b/OsmAnd/src/net/osmand/plus/settings/backend/widgets/AvailabilityHelper.java
         @@ -33,6 +33,7 @@
+         import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
+         import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
+         import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
          import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
          import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
         +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
@@ -231,38 +214,53 @@ jobs:
          import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
          
         @@ -164,6 +165,7 @@ public class WidgetsAvailabilityHelper {
+             // all -> null everywhere
              registerWidgetAvailability(SIDE_MARKER_1, all);
              registerWidgetAvailability(SIDE_MARKER_2, all);
         +    registerWidgetAvailability(PARKING_ALONG_ROUTE, all);
              registerWidgetAvailability(GPS_INFO, all);
              registerWidgetAvailability(BATTERY, all);
+             registerWidgetAvailability(RELATIVE_BEARING, all);
         --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetFactory.java
         +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/MapWidgetFactory.java
         @@ -67,6 +67,8 @@ public class MapWidgetFactory {
+                 case SIDE_MARKER_2:
+                     MapMarkerSideWidget secondMarkerState = new MapMarkerSideWidget(app, customId, panel, SIDE_MARKER_2);
                      return new MapMarkerSideWidget(app, customId, panel, SIDE_MARKER_2);
         +        case PARKING_ALONG_ROUTE:
         +            return new ParkingAlongRouteWidget(mapActivity, customId, panel);
                  case RELATIVE_BEARING:
                      return new RelativeBearingWidget(mapActivity, customId, panel);
+                 case MAGNETIC_BEARING:
         --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
         +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/WidgetType.java
         @@ -68,6 +68,7 @@ public enum WidgetType {
+             TIME_TO_DESTINATION(TimeToDestinationWidget.class, R.string.map_widget_time_to_destination, R.string.map_widget_time_to_destination_desc, R.drawable.widget_time_to_destination, 0, WidgetGroup.MAP_MARKERS),
+             SIDE_MARKER_1(SideMarkerWidget.class, R.string.map_widget_side_marker_1, R.string.map_widget_side_marker_desc, R.drawable.widget_side_marker_1, 0, WidgetGroup.MAP_MARKERS),
              SIDE_MARKER_2(SideMarkerWidget.class, R.string.map_widget_side_marker_2, R.string.map_widget_side_marker_desc, R.drawable.widget_side_marker_2, 0, WidgetGroup.MAP_MARKERS),
         +    PARKING_ALONG_ROUTE(ParkingAlongRouteWidget.class, R.string.parking_along_route, R.string.parking_along_route_widget_desc, R.drawable.widget_parking, 0, WidgetGroup.MAP_MARKERS),
              RELATIVE_BEARING(RelativeBearingWidget.class, R.string.relative_bearing, R.string.relative_bearing_desc, R.drawable.widget_relative_bearing, 0, WidgetGroup.BEARING),
+             MAGNETIC_BEARING(MagneticBearingWidget.class, R.string.magnetic_bearing, R.string.magnetic_bearing_desc, R.drawable.widget_magnetic_bearing, 0, WidgetGroup.BEARING),
         --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/WidgetsInitializer.java
         +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/WidgetsInitializer.java
         @@ -24,6 +24,7 @@
+         import static net.osmand.plus.views.mapwidgets.WidgetType.RELATIVE_BEARING;
+         import static net.osmand.plus.views.mapwidgets.WidgetType.ROUTE_INFO;
+         import static net.osmand.plus.views.mapwidgets.WidgetType.SECOND_NEXT_TURN;
+         import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_1;
          import static net.osmand.plus.views.mapwidgets.WidgetType.SIDE_MARKER_2;
         +import static net.osmand.plus.views.mapwidgets.WidgetType.PARKING_ALONG_ROUTE;
          import static net.osmand.plus.views.mapwidgets.WidgetType.SMALL_NEXT_TURN;
          import static net.osmand.plus.views.mapwidgets.WidgetType.STREET_NAME;
          
         @@ -124,6 +125,7 @@ public class WidgetsInitializer {
+             addWidgetInfo(TIME_TO_DESTINATION);
+             addWidgetInfo(SIDE_MARKER_1);
              addWidgetInfo(SIDE_MARKER_2);
         +    addWidgetInfo(PARKING_ALONG_ROUTE);
              addWidgetInfo(COURSE);
              addWidgetInfo(GPS_INFO);
+             addWidgetInfo(CURRENT_TIME);
         EOF
 
         git apply --verbose /tmp/parking.patch
