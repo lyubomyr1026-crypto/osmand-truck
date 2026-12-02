@@ -57,7 +57,7 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    - name: Apply truck changes (POI panel, full version, simplified menus, rest areas)
+    - name: Apply truck changes (POI panel, full version, simplified menus, rest areas, same-side POI)
       working-directory: ./android
       run: |
           set -e
@@ -639,6 +639,32 @@ jobs:
            		}
           PATCH_EOF
           git apply --verbose /tmp/p6.patch
+          cat > /tmp/p7.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java b/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          index 22a053b..1b4cae3 100644
+          --- a/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/helpers/WaypointHelper.java
+          @@ -702,6 +702,7 @@ public class WaypointHelper {
+           	protected void calculatePoi(RouteCalculationResult route, List<LocationPointWrapper> locationPoints, boolean announcePOI) {
+           		if (app.getPoiFilters().isShowingAnyPoi()) {
+           			List<Location> locs = route.getImmutableAllLocations();
+          +			boolean leftHandDriving = settings.DRIVING_REGION.get().leftHandDriving;
+           			List<Amenity> amenities = new ArrayList<>();
+           			for (PoiUIFilter pf : app.getPoiFilters().getSelectedPoiFilters()) {
+           				amenities.addAll(pf.searchAmenitiesOnThePath(locs, poiSearchDeviationRadius));
+          @@ -714,6 +715,10 @@ public class WaypointHelper {
+           						AmenityLocationPoint point = new AmenityLocationPoint(amenity);
+           						LocationPointWrapper wrapper = new LocationPointWrapper(POI, point, (float) routePoint.deviateDistance, i);
+           						wrapper.deviationDirectionRight = routePoint.deviationDirectionRight;
+          +						// truck: skip points on the opposite side of the road (usually no exit to them)
+          +						if (wrapper.deviationDirectionRight == leftHandDriving && wrapper.deviationDistance > 10) {
+          +							continue;
+          +						}
+           						wrapper.setAnnounce(announcePOI);
+           						locationPoints.add(wrapper);
+           					}
+          PATCH_EOF
+          git apply --verbose /tmp/p7.patch
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
