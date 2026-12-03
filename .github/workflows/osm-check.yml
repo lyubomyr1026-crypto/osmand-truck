@@ -6,18 +6,28 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - name: Count overtaking data in OSM
         run: |
           set -u
-          API="https://overpass-api.de/api/interpreter"
-          # country : regex for the traffic_sign tag (no-overtaking-for-trucks signs), "-" = none
+          MIRRORS="https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass.kumi.systems/api/interpreter"
+          UA="osmand-truck-check/1.0 (github actions; personal project)"
+          : > diag.md
+          echo "### Server test" >> diag.md
+          for m in $MIRRORS; do
+            code=$(curl -s -A "$UA" --max-time 60 --data-urlencode 'data=[out:json][timeout:25];node(1);out;' "$m" -o ping.json -w "%{http_code}")
+            head=$(head -c 120 ping.json | tr '\n|' '  ')
+            echo "- $m : HTTP $code : $head" | tee -a diag.md
+          done
+          echo >> diag.md
+          # country : regex for the traffic_sign tag, "-" = none
           LIST="DE:DE:277 ES:ES:R-30[56]($|;) FR:FR:B3a?($|;) PL:PL:B-2[56]($|;) PT:- NL:- BE:- GB:- NO:- SE:- DK:- IT:- AT:- CZ:-"
           {
             echo "| Country | way overtaking:hgv=no | way overtaking=no | way overtaking:hgv:forward/backward=no | sign nodes |"
             echo "|---|---|---|---|---|"
           } > table.md
+          fails=0
           for item in $LIST; do
             cc="${item%%:*}"
             sign="${item#*:}"
@@ -28,27 +38,45 @@ jobs:
             if [ "$sign" != "-" ]; then
               Q="$Q node(area.a)[\"traffic_sign\"~\"$sign\"];out count;"
             fi
-            res=""
-            for try in 1 2 3 4; do
-              curl -s --max-time 330 --data-urlencode "data=$Q" "$API" -o out.json || true
-              if jq -e '.elements' out.json >/dev/null 2>&1; then res=ok; break; fi
-              echo "$cc: retry $try"; sleep 40
+            ok=""; why=""
+            for round in 1 2; do
+              for m in $MIRRORS; do
+                code=$(curl -s -A "$UA" --max-time 330 --data-urlencode "data=$Q" "$m" -o out.json -w "%{http_code}" || echo "000")
+                if [ "$code" = "200" ] && jq -e '.elements' out.json >/dev/null 2>&1 && ! jq -e '.remark' out.json >/dev/null 2>&1; then
+                  ok=1; break 2
+                fi
+                rem=$(jq -r '.remark // empty' out.json 2>/dev/null | head -c 100)
+                body=$(head -c 100 out.json | tr '\n|' '  ')
+                why="HTTP $code ${rem:-$body}"
+                echo "$cc via $m: $why"
+              done
+              sleep 30
             done
-            if [ "$res" = "ok" ]; then
+            if [ -n "$ok" ]; then
               mapfile -t n < <(jq -r '.elements[] | select(.type=="count") | .tags.total' out.json)
-              s="${n[3]:--}"
-              line="| $cc | ${n[0]:-?} | ${n[1]:-?} | ${n[2]:-?} | $s |"
+              line="| $cc | ${n[0]:-?} | ${n[1]:-?} | ${n[2]:-?} | ${n[3]:--} |"
+              fails=0
             else
-              line="| $cc | error | error | error | error |"
+              line="| $cc | error | error | error | $why |"
+              fails=$((fails+1))
             fi
             echo "$line"
             echo "$line" >> table.md
+            if [ "$fails" -ge 2 ]; then
+              echo "Two countries in a row failed, stopping."
+              echo "| stopped | | | | two failures in a row |" >> table.md
+              break
+            fi
             sleep 10
           done
-          cat table.md
-          cat table.md >> "$GITHUB_STEP_SUMMARY"
+          cat diag.md table.md
+          cat diag.md table.md >> "$GITHUB_STEP_SUMMARY"
+          cp diag.md /tmp/diag.md
       - name: Save table
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: osm-check-table
-          path: table.md
+          path: |
+            table.md
+            diag.md
