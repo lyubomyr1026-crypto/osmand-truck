@@ -11,16 +11,26 @@ jobs:
       - name: Count overtaking data in OSM
         run: |
           set -u
+          set +e
           MIRRORS="https://overpass-api.de/api/interpreter https://overpass.private.coffee/api/interpreter https://overpass.kumi.systems/api/interpreter"
           UA="osmand-truck-check/1.0 (github actions; personal project)"
           : > diag.md
+          reach=0
           echo "### Server test" >> diag.md
           for m in $MIRRORS; do
-            code=$(curl -s -A "$UA" --max-time 60 --data-urlencode 'data=[out:json][timeout:25];node(1);out;' "$m" -o ping.json -w "%{http_code}")
-            head=$(head -c 120 ping.json | tr '\n|' '  ')
-            echo "- $m : HTTP $code : $head" | tee -a diag.md
+            rm -f ping.json
+            code=$(curl -s -A "$UA" --max-time 40 --data-urlencode 'data=[out:json][timeout:25];node(1);out;' "$m" -o ping.json -w "%{http_code}"); rc=$?
+            head=$(head -c 120 ping.json 2>/dev/null | tr '\n|' '  ')
+            echo "- $m : HTTP $code (curl exit $rc) : $head" | tee -a diag.md
+            if [ "$code" = "200" ]; then reach=$((reach+1)); fi
           done
           echo >> diag.md
+          cat diag.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "$reach" -eq 0 ]; then
+            echo "No Overpass server is reachable from GitHub, stopping." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "No Overpass server is reachable from GitHub" > table.md
+            exit 0
+          fi
           # country : regex for the traffic_sign tag, "-" = none
           LIST="DE:DE:277 ES:ES:R-30[56]($|;) FR:FR:B3a?($|;) PL:PL:B-2[56]($|;) PT:- NL:- BE:- GB:- NO:- SE:- DK:- IT:- AT:- CZ:-"
           {
@@ -69,9 +79,8 @@ jobs:
             fi
             sleep 10
           done
-          cat diag.md table.md
-          cat diag.md table.md >> "$GITHUB_STEP_SUMMARY"
-          cp diag.md /tmp/diag.md
+          cat table.md
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
       - name: Save table
         if: always()
         uses: actions/upload-artifact@v4
