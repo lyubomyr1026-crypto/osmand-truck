@@ -57,7 +57,7 @@ jobs:
         java-version: '17'
         distribution: 'temurin'
 
-    - name: Apply truck changes (POI panel, full version, simplified menus, rest areas, same-side POI, truck speed limits)
+    - name: Apply truck changes (POI panel, full version, simplified menus, rest areas, same-side POI, truck speed limits, limit sign above speedometer)
       working-directory: ./android
       run: |
           set -e
@@ -1130,158 +1130,118 @@ jobs:
           PATCH_EOF
           git apply --verbose /tmp/p9.patch
           cat > /tmp/p10.patch <<'PATCH_EOF'
-          diff --git a/OsmAnd/res/layout/speedometer_widget.xml b/OsmAnd/res/layout/speedometer_widget.xml
-          index f7cafe0..0a02467 100644
-          --- a/OsmAnd/res/layout/speedometer_widget.xml
-          +++ b/OsmAnd/res/layout/speedometer_widget.xml
-          @@ -6,68 +6,23 @@
-           	android:layout_height="wrap_content"
-           	android:clipChildren="false"
-           	android:clipToPadding="false"
-          -	android:orientation="horizontal"
-          +	android:orientation="vertical"
-           	android:paddingTop="@dimen/content_padding_half"
-           	android:paddingBottom="@dimen/content_padding_half"
-           	android:paddingHorizontal="@dimen/measurement_tool_menu_title_padding_bottom">
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          index dadfd2b..bcc8708 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/backend/WidgetsAvailabilityHelper.java
+          @@ -141,7 +141,7 @@ public class WidgetsAvailabilityHelper {
+           		}
            
-          -	<LinearLayout
-          -		android:id="@+id/speedometer_container"
-          -		android:layout_width="88dp"
-          -		android:layout_height="96dp"
-          -		android:layout_gravity="center_vertical|start"
-          -		android:background="@drawable/speedometer_shape"
-          -		android:elevation="2dp"
-          -		android:orientation="vertical"
-          -		android:paddingHorizontal="9dp"
-          -		android:paddingVertical="9dp">
-          -
-          -		<androidx.appcompat.widget.AppCompatTextView
-          -			android:id="@+id/speedometer_value"
-          -			android:layout_width="match_parent"
-          -			android:layout_height="0dp"
-          -			android:layout_gravity="start|top"
-          -			android:layout_weight="1"
-          -			android:autoSizeMaxTextSize="80sp"
-          -			android:autoSizeMinTextSize="12sp"
-          -			android:autoSizeStepGranularity="1sp"
-          -			android:autoSizeTextType="uniform"
-          -			android:ellipsize="none"
-          -			android:lines="1"
-          -			android:gravity="start|center_vertical"
-          -			android:includeFontPadding="false"
-          -			android:textColor="@color/widgettext_day"
-          -			android:textSize="36sp"
-          -			tools:text="85" />
-          -
-          -		<net.osmand.plus.widgets.TextViewEx
-          -			android:id="@+id/speedometer_units"
-          -			android:layout_width="match_parent"
-          -			android:layout_height="13dp"
-          -			android:layout_gravity="start"
-          -			android:gravity="top"
-          -			android:lines="1"
-          -			android:maxLines="1"
-          -			android:textAllCaps="true"
-          -			android:textColor="?android:textColorSecondary"
-          -			android:textSize="11dp"
-          -			tools:ignore="SpUsage"
-          -			tools:text="KM/H" />
-          -
-          -	</LinearLayout>
-          -
-           	<LinearLayout
-           		android:id="@+id/speed_limit_container"
-           		android:layout_width="72dp"
-           		android:layout_height="72dp"
-          -		android:layout_gravity="center"
-          +		android:layout_gravity="start"
-           		android:background="@drawable/speed_limit_shape"
-           		android:elevation="2dp"
-           		android:gravity="center"
-           		android:orientation="vertical"
-           		android:paddingHorizontal="9dp"
-           		android:paddingVertical="9dp"
-          -		android:translationX="-6dp"
-          +		android:layout_marginBottom="4dp"
-           		android:translationZ="2dp">
+           		regWidgetVisibility(CURRENT_SPEED, BICYCLE, BOAT, SKI, PUBLIC_TRANSPORT, AIRCRAFT, HORSE, TRAIN);
+          -		regWidgetVisibility(MAX_SPEED, TRUCK);
+          +		regWidgetVisibility(MAX_SPEED, none);
+           		regWidgetVisibility(ALTITUDE_MAP_CENTER, PEDESTRIAN, BICYCLE);
+           		regWidgetVisibility(ALTITUDE_MY_LOCATION, PEDESTRIAN, BICYCLE);
            
-           		<TextView
-          @@ -102,4 +57,49 @@
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java
+          index 43561d4..f4505e9 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java
+          @@ -19,6 +19,7 @@ import androidx.annotation.Nullable;
+           import androidx.core.content.ContextCompat;
            
-           	</LinearLayout>
+           import net.osmand.Location;
+          +import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteTypeRule;
+           import net.osmand.binary.RouteDataObject;
+           import net.osmand.plus.OsmAndLocationProvider;
+           import net.osmand.plus.OsmandApplication;
+          @@ -35,6 +36,7 @@ import net.osmand.plus.settings.enums.DrivingRegion;
+           import net.osmand.plus.utils.FontCache;
+           import net.osmand.plus.utils.OsmAndFormatter;
+           import net.osmand.plus.views.layers.base.OsmandMapLayer.DrawSettings;
+          +import net.osmand.shared.settings.enums.SpeedConstants;
+           import net.osmand.util.Algorithms;
            
-          +	<LinearLayout
-          +		android:id="@+id/speedometer_container"
-          +		android:layout_width="88dp"
-          +		android:layout_height="96dp"
-          +		android:layout_gravity="start"
-          +		android:background="@drawable/speedometer_shape"
-          +		android:elevation="2dp"
-          +		android:orientation="vertical"
-          +		android:paddingHorizontal="9dp"
-          +		android:paddingVertical="9dp">
+           public class AlarmWidget {
+          @@ -65,6 +67,8 @@ public class AlarmWidget {
+           	private final WaypointHelper wh;
+           
+           	private int imgId;
+          +	// truck: the current speed limit is always shown in this square (above the speedometer)
+          +	private boolean forceSpeedLimit;
+           	private String cachedText;
+           	private String cachedBottomText;
+           	private DrivingRegion cachedRegion;
+          @@ -114,10 +118,20 @@ public class AlarmWidget {
+           		boolean visible = false;
+           
+           		AlarmInfo alarm = null;
+          +		boolean truckLimit = false;
+           		if (shouldProcess) {
+           			alarm = getMostImportantAlarm(showCameras);
+          +			if ((alarm == null || alarm.getType() == SPEED_LIMIT)
+          +					&& settings.getApplicationMode().getRouteTypeProfile() == RouteTypeRule.PROFILE_TRUCK) {
+          +				AlarmInfo limit = getTruckSpeedLimit();
+          +				if (limit != null) {
+          +					alarm = limit;
+          +					truckLimit = true;
+          +				}
+          +			}
+           		}
+          -		if (shouldProcess && showRoutingAlarms && (trafficWarnings || showCameras)) {
+          +		forceSpeedLimit = truckLimit;
+          +		if (shouldProcess && ((showRoutingAlarms && (trafficWarnings || showCameras)) || truckLimit)) {
+           			boolean changed = false;
+           			AlarmWidgetInfo info = null;
+           			if (alarm != null) {
+          @@ -194,6 +208,23 @@ public class AlarmWidget {
+           		return true;
+           	}
+           
+          +	@Nullable
+          +	private AlarmInfo getTruckSpeedLimit() {
+          +		SpeedConstants speedConstants = settings.SPEED_SYSTEM.get();
+          +		AlarmInfo alarm = null;
+          +		if (routingHelper.isFollowingMode() && !routingHelper.isDeviatedFromRoute()) {
+          +			alarm = wh.getSpeedLimitAlarm(speedConstants, false);
+          +		}
+          +		if (alarm == null) {
+          +			Location location = locationProvider.getLastKnownLocation();
+          +			RouteDataObject routeObject = locationProvider.getLastKnownRouteSegment();
+          +			if (routeObject != null && location != null) {
+          +				alarm = wh.calculateSpeedLimitAlarm(routeObject, location, speedConstants, false);
+          +			}
+          +		}
+          +		return alarm;
+          +	}
           +
-          +		<androidx.appcompat.widget.AppCompatTextView
-          +			android:id="@+id/speedometer_value"
-          +			android:layout_width="match_parent"
-          +			android:layout_height="0dp"
-          +			android:layout_gravity="start|top"
-          +			android:layout_weight="1"
-          +			android:autoSizeMaxTextSize="80sp"
-          +			android:autoSizeMinTextSize="12sp"
-          +			android:autoSizeStepGranularity="1sp"
-          +			android:autoSizeTextType="uniform"
-          +			android:ellipsize="none"
-          +			android:lines="1"
-          +			android:gravity="start|center_vertical"
-          +			android:includeFontPadding="false"
-          +			android:textColor="@color/widgettext_day"
-          +			android:textSize="36sp"
-          +			tools:text="85" />
-          +
-          +		<net.osmand.plus.widgets.TextViewEx
-          +			android:id="@+id/speedometer_units"
-          +			android:layout_width="match_parent"
-          +			android:layout_height="13dp"
-          +			android:layout_gravity="start"
-          +			android:gravity="top"
-          +			android:lines="1"
-          +			android:maxLines="1"
-          +			android:textAllCaps="true"
-          +			android:textColor="?android:textColorSecondary"
-          +			android:textSize="11dp"
-          +			tools:ignore="SpUsage"
-          +			tools:text="KM/H" />
-          +
-          +	</LinearLayout>
-          +
-           </net.osmand.plus.widgets.LinearLayoutEx>
-          \ No newline at end of file
+           	@Nullable
+           	private AlarmInfo getMostImportantAlarm(boolean showCameras) {
+           		if (routingHelper.isFollowingMode() && !routingHelper.isDeviatedFromRoute()
+          @@ -329,7 +360,7 @@ public class AlarmWidget {
+           		} else if (alarm.getType() == PEDESTRIAN) {
+           			visible = peds;
+           		} else if (alarm.getType() == SPEED_LIMIT) {
+          -			visible = speedLimitExceed;
+          +			visible = speedLimitExceed || forceSpeedLimit;
+           		} else if (alarm.getType() == TUNNEL) {
+           			visible = tunnels;
+           		} else {
           diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java
-          index 13960b1..f474e41 100644
+          index 13960b1..bf2f763 100644
           --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java
           +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/SpeedometerWidget.java
-          @@ -249,7 +249,7 @@ public class SpeedometerWidget {
-           		cachedRegion = newDrivingRegion;
+          @@ -398,7 +398,9 @@ public class SpeedometerWidget {
+           					cachedWarningSpeedLimit = actualExceededAlarm.getIntValue();
+           				}
+           				AndroidUiHelper.updateVisibility(view, true);
+          -				updateSpeedLimitVisibility(alarm != null);
+          +				// truck: the limit sign is shown in the separate square above the speedometer, not inside it
+          +				updateSpeedLimitVisibility(alarm != null
+          +						&& settings.getApplicationMode().getRouteTypeProfile() != net.osmand.binary.BinaryMapRouteReaderAdapter.RouteTypeRule.PROFILE_TRUCK);
            
-           		LinearLayout.LayoutParams speedLimitLayoutParams = (LinearLayout.LayoutParams) speedLimitContainer.getLayoutParams();
-          -		speedLimitLayoutParams.gravity = Gravity.CENTER;
-          +		speedLimitLayoutParams.gravity = Gravity.START;
-           		LinearLayout.LayoutParams speedometerLayoutParams = (LinearLayout.LayoutParams) speedometerContainer.getLayoutParams();
-           
-           		int speedLimitPaddingTop;
-          @@ -551,8 +551,10 @@ public class SpeedometerWidget {
-           		if (!drawBitmap) {
-           			float speedLimitCenterX = speedLimitContainer.getLeft() + (speedLimitContainer.getWidth() / 2f);
-           			float relativeCenterX = speedLimitCenterX - speedometerContainer.getLeft();
-          +			float speedLimitCenterY = speedLimitContainer.getTop() + (speedLimitContainer.getHeight() / 2f);
-          +			float relativeCenterY = speedLimitCenterY - speedometerContainer.getTop();
-           			if (animationDrawable != null) {
-          -				animationDrawable.setAnimationCenter(relativeCenterX, speedometerContainer.getHeight() / 2f);
-          +				animationDrawable.setAnimationCenter(relativeCenterX, relativeCenterY);
-           			}
-           		}
-           		int themeBg = ColorUtilities.getWidgetBackgroundColor(app, nightMode);
+           				float delta = app.getSettings().SPEED_LIMIT_EXCEED_KMH.get();
+           				speedExceed = formattedSpeed.valueSrc > 0 && cachedSpeedLimit > 0 &&
           PATCH_EOF
           git apply --verbose /tmp/p10.patch
 
