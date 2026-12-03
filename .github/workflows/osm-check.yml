@@ -1,0 +1,54 @@
+name: OSM check - no overtaking for trucks
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Count overtaking data in OSM
+        run: |
+          set -u
+          API="https://overpass-api.de/api/interpreter"
+          # country : regex for the traffic_sign tag (no-overtaking-for-trucks signs), "-" = none
+          LIST="DE:DE:277 ES:ES:R-30[56]($|;) FR:FR:B3a?($|;) PL:PL:B-2[56]($|;) PT:- NL:- BE:- GB:- NO:- SE:- DK:- IT:- AT:- CZ:-"
+          {
+            echo "| Country | way overtaking:hgv=no | way overtaking=no | way overtaking:hgv:forward/backward=no | sign nodes |"
+            echo "|---|---|---|---|---|"
+          } > table.md
+          for item in $LIST; do
+            cc="${item%%:*}"
+            sign="${item#*:}"
+            Q="[out:json][timeout:300];area[\"ISO3166-1\"=\"$cc\"][admin_level=2]->.a;"
+            Q="$Q way(area.a)[\"overtaking:hgv\"=\"no\"];out count;"
+            Q="$Q way(area.a)[\"overtaking\"=\"no\"];out count;"
+            Q="$Q way(area.a)[~\"^overtaking:hgv:(forward|backward)\$\"~\"^no\$\"];out count;"
+            if [ "$sign" != "-" ]; then
+              Q="$Q node(area.a)[\"traffic_sign\"~\"$sign\"];out count;"
+            fi
+            res=""
+            for try in 1 2 3 4; do
+              curl -s --max-time 330 --data-urlencode "data=$Q" "$API" -o out.json || true
+              if jq -e '.elements' out.json >/dev/null 2>&1; then res=ok; break; fi
+              echo "$cc: retry $try"; sleep 40
+            done
+            if [ "$res" = "ok" ]; then
+              mapfile -t n < <(jq -r '.elements[] | select(.type=="count") | .tags.total' out.json)
+              s="${n[3]:--}"
+              line="| $cc | ${n[0]:-?} | ${n[1]:-?} | ${n[2]:-?} | $s |"
+            else
+              line="| $cc | error | error | error | error |"
+            fi
+            echo "$line"
+            echo "$line" >> table.md
+            sleep 10
+          done
+          cat table.md
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Save table
+        uses: actions/upload-artifact@v4
+        with:
+          name: osm-check-table
+          path: table.md
