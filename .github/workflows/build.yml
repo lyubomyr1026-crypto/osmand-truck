@@ -1244,6 +1244,730 @@ jobs:
            				speedExceed = formattedSpeed.valueSrc > 0 && cachedSpeedLimit > 0 &&
           PATCH_EOF
           git apply --verbose /tmp/p10.patch
+          cat > OsmAnd/src/net/osmand/plus/routing/OvertakingBan.java <<'OVT_JAVA_EOF'
+          package net.osmand.plus.routing;
+
+          import android.content.res.AssetManager;
+
+          import androidx.annotation.NonNull;
+          import androidx.annotation.Nullable;
+
+          import net.osmand.Location;
+          import net.osmand.plus.OsmandApplication;
+
+          import java.io.BufferedInputStream;
+          import java.io.DataInputStream;
+          import java.io.InputStream;
+          import java.util.HashMap;
+          import java.util.List;
+          import java.util.Map;
+
+          /**
+           * "No overtaking for trucks" zones. The data (OSM ways tagged overtaking:hgv=no / overtaking=no)
+           * is baked into the APK at build time as assets/overtaking_hgv.bin.
+           */
+          public class OvertakingBan {
+
+          	private static final String ASSET_NAME = "overtaking_hgv.bin";
+          	private static final int MAGIC = 0x4F565442;
+          	private static final double CELL_DEG = 0.02;
+          	private static final float MATCH_DIST_M = 18f;
+          	private static final float LOOKAHEAD_M = 500f;
+          	private static final float SAMPLE_STEP_M = 25f;
+          	private static final long UPDATE_INTERVAL_MS = 1000;
+          	private static final long HOLD_MS = 6000;
+
+          	private static final int FLAG_FORWARD = 1;
+          	private static final int FLAG_BACKWARD = 2;
+          	private static final int FLAG_ONEWAY = 4;
+
+          	public static class State {
+          		public boolean visible;
+          		public boolean inZone;
+          		public float distance;
+          	}
+
+          	private static OvertakingBan instance;
+
+          	private final State state = new State();
+          	private long lastUpdate;
+          	private long lastPositive;
+
+          	private boolean loading;
+          	private volatile boolean loaded;
+          	private int wayCount;
+          	private int[] wayStart;
+          	private byte[] wayFlags;
+          	private int[] points; // lat, lon pairs in microdegrees
+          	private Map<Long, int[]> grid;
+
+          	@NonNull
+          	public static synchronized OvertakingBan getInstance() {
+          		if (instance == null) {
+          			instance = new OvertakingBan();
+          		}
+          		return instance;
+          	}
+
+          	@NonNull
+          	public synchronized State getState(@NonNull OsmandApplication app, @NonNull RoutingHelper routingHelper) {
+          		long now = System.currentTimeMillis();
+          		if (now - lastUpdate < UPDATE_INTERVAL_MS) {
+          			return state;
+          		}
+          		lastUpdate = now;
+          		ensureLoaded(app);
+          		if (!loaded || wayCount == 0) {
+          			state.visible = false;
+          			return state;
+          		}
+          		Location loc = app.getLocationProvider().getLastKnownLocation();
+          		if (loc == null) {
+          			state.visible = false;
+          			return state;
+          		}
+          		if (!loc.hasBearing() || (loc.hasSpeed() && loc.getSpeed() < 2f)) {
+          			// stopped or no heading: keep what we showed
+          			return state;
+          		}
+          		boolean inZone = isBanned(loc.getLatitude(), loc.getLongitude(), loc.getBearing());
+          		float ahead = -1;
+          		if (!inZone) {
+          			ahead = scanRoute(loc, routingHelper);
+          		}
+          		if (inZone || ahead >= 0) {
+          			lastPositive = now;
+          			state.visible = true;
+          			state.inZone = inZone;
+          			state.distance = inZone ? 0 : ahead;
+          		} else if (state.visible && now - lastPositive < HOLD_MS) {
+          			// short hold to avoid flicker from GPS jitter
+          			return state;
+          		} else {
+          			state.visible = false;
+          			state.inZone = false;
+          		}
+          		return state;
+          	}
+
+          	private float scanRoute(@NonNull Location loc, @NonNull RoutingHelper routingHelper) {
+          		if (!routingHelper.isFollowingMode() || routingHelper.isDeviatedFromRoute()) {
+          			return -1;
+          		}
+          		RouteCalculationResult route = routingHelper.getRoute();
+          		if (route == null) {
+          			return -1;
+          		}
+          		List<Location> locations = route.getImmutableAllLocations();
+          		int cur = route.getCurrentRoute();
+          		if (locations == null || cur < 0 || cur >= locations.size() - 1) {
+          			return -1;
+          		}
+          		double dist = 0;
+          		double prevLat = loc.getLatitude();
+          		double prevLon = loc.getLongitude();
+          		for (int i = cur; i < locations.size() && dist <= LOOKAHEAD_M; i++) {
+          			Location p = locations.get(i);
+          			double lat = p.getLatitude();
+          			double lon = p.getLongitude();
+          			double segLen = distanceM(prevLat, prevLon, lat, lon);
+          			if (segLen > 0.5) {
+          				float bearing = (float) bearingDeg(prevLat, prevLon, lat, lon);
+          				int steps = (int) Math.ceil(segLen / SAMPLE_STEP_M);
+          				for (int s = 1; s <= steps; s++) {
+          					double f = (double) s / steps;
+          					double sLat = prevLat + (lat - prevLat) * f;
+          					double sLon = prevLon + (lon - prevLon) * f;
+          					double d = dist + segLen * f;
+          					if (d > LOOKAHEAD_M) {
+          						return -1;
+          					}
+          					if (isBanned(sLat, sLon, bearing)) {
+          						return (float) d;
+          					}
+          				}
+          			}
+          			dist += segLen;
+          			prevLat = lat;
+          			prevLon = lon;
+          		}
+          		return -1;
+          	}
+
+          	private boolean isBanned(double lat, double lon, float bearing) {
+          		int cx = (int) Math.floor(lat / CELL_DEG);
+          		int cy = (int) Math.floor(lon / CELL_DEG);
+          		double fx = lat / CELL_DEG - cx;
+          		double fy = lon / CELL_DEG - cy;
+          		double margin = 0.0003 / CELL_DEG;
+          		int dxMin = fx < margin ? -1 : 0;
+          		int dxMax = fx > 1 - margin ? 1 : 0;
+          		int dyMin = fy < margin ? -1 : 0;
+          		int dyMax = fy > 1 - margin ? 1 : 0;
+          		double cosLat = Math.cos(Math.toRadians(lat));
+          		for (int dx = dxMin; dx <= dxMax; dx++) {
+          			for (int dy = dyMin; dy <= dyMax; dy++) {
+          				int[] ways = grid.get(cellKey(cx + dx, cy + dy));
+          				if (ways == null) {
+          					continue;
+          				}
+          				for (int w : ways) {
+          					if (matchWay(w, lat, lon, cosLat, bearing)) {
+          						return true;
+          					}
+          				}
+          			}
+          		}
+          		return false;
+          	}
+
+          	private boolean matchWay(int w, double lat, double lon, double cosLat, float bearing) {
+          		int flags = wayFlags[w];
+          		int start = wayStart[w];
+          		int end = wayStart[w + 1];
+          		for (int i = start; i < end - 1; i++) {
+          			double aLat = points[2 * i] / 1e6;
+          			double aLon = points[2 * i + 1] / 1e6;
+          			double bLat = points[2 * i + 2] / 1e6;
+          			double bLon = points[2 * i + 3] / 1e6;
+          			// quick reject by bounding box (about 40 m)
+          			if (lat < Math.min(aLat, bLat) - 0.0004 || lat > Math.max(aLat, bLat) + 0.0004) {
+          				continue;
+          			}
+          			if (lon < Math.min(aLon, bLon) - 0.0006 || lon > Math.max(aLon, bLon) + 0.0006) {
+          				continue;
+          			}
+          			double ax = 0, ay = 0;
+          			double bx = (bLon - aLon) * cosLat * 111320.0;
+          			double by = (bLat - aLat) * 110540.0;
+          			double px = (lon - aLon) * cosLat * 111320.0;
+          			double py = (lat - aLat) * 110540.0;
+          			double len2 = bx * bx + by * by;
+          			double t = len2 > 0 ? ((px - ax) * bx + (py - ay) * by) / len2 : 0;
+          			t = Math.max(0, Math.min(1, t));
+          			double dxm = px - (ax + t * bx);
+          			double dym = py - (ay + t * by);
+          			if (Math.sqrt(dxm * dxm + dym * dym) > MATCH_DIST_M) {
+          				continue;
+          			}
+          			double segBearing = bearingDeg(aLat, aLon, bLat, bLon);
+          			double diff = Math.abs(((bearing - segBearing) % 360 + 540) % 360 - 180);
+          			if (diff <= 60) {
+          				if ((flags & FLAG_FORWARD) != 0) {
+          					return true;
+          				}
+          			} else if (diff >= 120) {
+          				if ((flags & FLAG_ONEWAY) == 0 && (flags & FLAG_BACKWARD) != 0) {
+          					return true;
+          				}
+          			}
+          		}
+          		return false;
+          	}
+
+          	private static double distanceM(double lat1, double lon1, double lat2, double lon2) {
+          		double cosLat = Math.cos(Math.toRadians((lat1 + lat2) / 2));
+          		double dx = (lon2 - lon1) * cosLat * 111320.0;
+          		double dy = (lat2 - lat1) * 110540.0;
+          		return Math.sqrt(dx * dx + dy * dy);
+          	}
+
+          	private static double bearingDeg(double lat1, double lon1, double lat2, double lon2) {
+          		double cosLat = Math.cos(Math.toRadians((lat1 + lat2) / 2));
+          		double dx = (lon2 - lon1) * cosLat;
+          		double dy = lat2 - lat1;
+          		double b = Math.toDegrees(Math.atan2(dx, dy));
+          		return (b + 360) % 360;
+          	}
+
+          	private static long cellKey(int cx, int cy) {
+          		return ((long) cx << 32) ^ (cy & 0xffffffffL);
+          	}
+
+          	private void ensureLoaded(@NonNull OsmandApplication app) {
+          		if (loaded || loading) {
+          			return;
+          		}
+          		loading = true;
+          		Thread thread = new Thread(() -> {
+          			try {
+          				load(app.getAssets());
+          			} catch (Throwable e) {
+          				wayCount = 0;
+          			}
+          			loaded = true;
+          		}, "overtaking-ban-load");
+          		thread.setPriority(Thread.MIN_PRIORITY);
+          		thread.start();
+          	}
+
+          	private void load(@NonNull AssetManager assets) throws Exception {
+          		InputStream is = null;
+          		try {
+          			is = assets.open(ASSET_NAME);
+          		} catch (Exception e) {
+          			wayCount = 0;
+          			return;
+          		}
+          		try (DataInputStream in = new DataInputStream(new BufferedInputStream(is, 1 << 16))) {
+          			if (in.readInt() != MAGIC) {
+          				wayCount = 0;
+          				return;
+          			}
+          			int count = in.readInt();
+          			int[] starts = new int[count + 1];
+          			byte[] flags = new byte[count];
+          			int capacity = 1 << 16;
+          			int[] pts = new int[capacity * 2];
+          			int n = 0;
+          			for (int w = 0; w < count; w++) {
+          				flags[w] = in.readByte();
+          				int np = in.readUnsignedShort();
+          				starts[w] = n;
+          				if ((n + np) * 2 > pts.length) {
+          					int newLen = Math.max(pts.length * 2, (n + np) * 2);
+          					int[] bigger = new int[newLen];
+          					System.arraycopy(pts, 0, bigger, 0, n * 2);
+          					pts = bigger;
+          				}
+          				for (int k = 0; k < np; k++) {
+          					pts[2 * n] = in.readInt();
+          					pts[2 * n + 1] = in.readInt();
+          					n++;
+          				}
+          			}
+          			starts[count] = n;
+          			Map<Long, int[]> index = buildGrid(count, starts, pts);
+          			synchronized (this) {
+          				this.wayStart = starts;
+          				this.wayFlags = flags;
+          				this.points = pts;
+          				this.grid = index;
+          				this.wayCount = count;
+          			}
+          		}
+          	}
+
+          	@NonNull
+          	private Map<Long, int[]> buildGrid(int count, int[] starts, int[] pts) {
+          		Map<Long, int[]> tmp = new HashMap<>();
+          		for (int w = 0; w < count; w++) {
+          			int minLat = Integer.MAX_VALUE, maxLat = Integer.MIN_VALUE;
+          			int minLon = Integer.MAX_VALUE, maxLon = Integer.MIN_VALUE;
+          			for (int i = starts[w]; i < starts[w + 1]; i++) {
+          				minLat = Math.min(minLat, pts[2 * i]);
+          				maxLat = Math.max(maxLat, pts[2 * i]);
+          				minLon = Math.min(minLon, pts[2 * i + 1]);
+          				maxLon = Math.max(maxLon, pts[2 * i + 1]);
+          			}
+          			if (minLat > maxLat) {
+          				continue;
+          			}
+          			int c0x = (int) Math.floor(minLat / 1e6 / CELL_DEG);
+          			int c1x = (int) Math.floor(maxLat / 1e6 / CELL_DEG);
+          			int c0y = (int) Math.floor(minLon / 1e6 / CELL_DEG);
+          			int c1y = (int) Math.floor(maxLon / 1e6 / CELL_DEG);
+          			for (int cx = c0x; cx <= c1x; cx++) {
+          				for (int cy = c0y; cy <= c1y; cy++) {
+          					long key = cellKey(cx, cy);
+          					int[] arr = tmp.get(key);
+          					if (arr == null) {
+          						arr = new int[]{1, w, 0, 0};
+          					} else {
+          						int size = arr[0];
+          						if (size + 1 >= arr.length) {
+          							int[] bigger = new int[arr.length * 2];
+          							System.arraycopy(arr, 0, bigger, 0, arr.length);
+          							arr = bigger;
+          						}
+          						arr[size + 1] = w;
+          						arr[0] = size + 1;
+          					}
+          					tmp.put(key, arr);
+          				}
+          			}
+          		}
+          		Map<Long, int[]> result = new HashMap<>(tmp.size() * 2);
+          		for (Map.Entry<Long, int[]> e : tmp.entrySet()) {
+          			int[] arr = e.getValue();
+          			int size = arr[0];
+          			int[] compact = new int[size];
+          			System.arraycopy(arr, 1, compact, 0, size);
+          			result.put(e.getKey(), compact);
+          		}
+          		return result;
+          	}
+          }
+          OVT_JAVA_EOF
+          cat > OsmAnd/res/drawable/ic_no_overtaking_hgv.xml <<'OVT_XML_EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+          	android:width="64dp"
+          	android:height="64dp"
+          	android:viewportWidth="64"
+          	android:viewportHeight="64">
+          	<path
+          		android:fillColor="#FFFFFF"
+          		android:pathData="M32,2a30,30 0,1 0,0 60a30,30 0,1 0,0 -60z" />
+          	<path
+          		android:fillColor="#D6001C"
+          		android:fillType="evenOdd"
+          		android:pathData="M32,2a30,30 0,1 0,0 60a30,30 0,1 0,0 -60zM32,9a23,23 0,1 0,0 46a23,23 0,1 0,0 -46z" />
+          	<path
+          		android:fillColor="#D6001C"
+          		android:pathData="M10,27h20v13h-20zM30,31h6l3,4v5h-9z" />
+          	<path
+          		android:fillColor="#D6001C"
+          		android:pathData="M15,41m-2.6,0a2.6,2.6 0,1 0,5.2 0a2.6,2.6 0,1 0,-5.2 0M33,41m-2.6,0a2.6,2.6 0,1 0,5.2 0a2.6,2.6 0,1 0,-5.2 0" />
+          	<path
+          		android:fillColor="#111111"
+          		android:pathData="M41,36h14v5h-14zM44,31h8l3,5h-14z" />
+          	<path
+          		android:fillColor="#111111"
+          		android:pathData="M45,42m-2.4,0a2.4,2.4 0,1 0,4.8 0a2.4,2.4 0,1 0,-4.8 0M52,42m-2.4,0a2.4,2.4 0,1 0,4.8 0a2.4,2.4 0,1 0,-4.8 0" />
+          </vector>
+          OVT_XML_EOF
+          cat > /tmp/p11.patch <<'PATCH_EOF'
+          diff --git a/OsmAnd/res/layout-land/map_alarm_warning.xml b/OsmAnd/res/layout-land/map_alarm_warning.xml
+          index 8f52263..097dc90 100644
+          --- a/OsmAnd/res/layout-land/map_alarm_warning.xml
+          +++ b/OsmAnd/res/layout-land/map_alarm_warning.xml
+          @@ -9,6 +9,7 @@
+           	android:paddingHorizontal="@dimen/context_menu_subtitle_margin">
+           
+           	<FrameLayout
+          +		android:id="@+id/map_alarm_limit_container"
+           		android:layout_width="@dimen/map_alarm_size"
+           		android:layout_height="@dimen/map_alarm_size">
+           
+          @@ -42,4 +43,21 @@
+           
+           	</FrameLayout>
+           
+          +	<FrameLayout
+          +		android:id="@+id/map_alarm_overtaking_container"
+          +		android:layout_width="@dimen/map_alarm_size"
+          +		android:layout_height="@dimen/map_alarm_size"
+          +		android:layout_marginStart="6dp"
+          +		android:visibility="gone">
+          +
+          +		<androidx.appcompat.widget.AppCompatImageView
+          +			android:id="@+id/map_alarm_overtaking_icon"
+          +			android:layout_width="match_parent"
+          +			android:layout_height="match_parent"
+          +			android:padding="4dp"
+          +			android:scaleType="fitCenter"
+          +			app:srcCompat="@drawable/ic_no_overtaking_hgv" />
+          +
+          +	</FrameLayout>
+          +
+           </net.osmand.plus.widgets.LinearLayoutEx>
+          diff --git a/OsmAnd/res/layout/map_alarm_warning.xml b/OsmAnd/res/layout/map_alarm_warning.xml
+          index 683f692..6b23590 100644
+          --- a/OsmAnd/res/layout/map_alarm_warning.xml
+          +++ b/OsmAnd/res/layout/map_alarm_warning.xml
+          @@ -8,6 +8,7 @@
+           	android:paddingHorizontal="@dimen/content_padding_minimal">
+           
+           	<FrameLayout
+          +		android:id="@+id/map_alarm_limit_container"
+           		android:layout_width="@dimen/map_alarm_size"
+           		android:layout_height="@dimen/map_alarm_size">
+           
+          @@ -41,4 +42,21 @@
+           
+           	</FrameLayout>
+           
+          +	<FrameLayout
+          +		android:id="@+id/map_alarm_overtaking_container"
+          +		android:layout_width="@dimen/map_alarm_size"
+          +		android:layout_height="@dimen/map_alarm_size"
+          +		android:layout_marginStart="6dp"
+          +		android:visibility="gone">
+          +
+          +		<androidx.appcompat.widget.AppCompatImageView
+          +			android:id="@+id/map_alarm_overtaking_icon"
+          +			android:layout_width="match_parent"
+          +			android:layout_height="match_parent"
+          +			android:padding="4dp"
+          +			android:scaleType="fitCenter"
+          +			app:srcCompat="@drawable/ic_no_overtaking_hgv" />
+          +
+          +	</FrameLayout>
+          +
+           </net.osmand.plus.widgets.LinearLayoutEx>
+          diff --git a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          index fc24647..9b1697e 100644
+          --- a/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          +++ b/OsmAnd/src/net/osmand/plus/settings/backend/OsmandSettings.java
+          @@ -1664,6 +1664,12 @@ public class OsmandSettings {
+           
+           	public final CommonPreference<Integer> AUTO_ZOOM_3D_ANGLE = new IntPreference(this, "auto_zoom_3d_angle", 25).makeProfile().cache();
+           
+          +	{
+          +		// truck: steeper camera tilt and farther view along the route
+          +		AUTO_ZOOM_3D_ANGLE.setModeDefaultValue(ApplicationMode.TRUCK, 18);
+          +		AUTO_ZOOM_MAP_SCALE.setModeDefaultValue(ApplicationMode.TRUCK, AutoZoomMap.FARTHEST);
+          +	}
+          +
+           	public final CommonPreference<Integer> DELAY_TO_START_NAVIGATION = new IntPreference(this, "delay_to_start_navigation", -1) {
+           
+           		public Integer getDefaultValue() {
+          diff --git a/OsmAnd/src/net/osmand/plus/views/AutoZoomBySpeedHelper.java b/OsmAnd/src/net/osmand/plus/views/AutoZoomBySpeedHelper.java
+          index 0de4058..c9ecaad 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/AutoZoomBySpeedHelper.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/AutoZoomBySpeedHelper.java
+          @@ -236,6 +236,10 @@ public class AutoZoomBySpeedHelper implements MapZoomChangeListener, TouchListen
+           	                                     @Nullable NextDirectionInfo nextTurn,
+           	                                     float speed) {
+           		float showDistanceToDrive = speed * SHOW_DRIVING_SECONDS_V2 / autoZoomScale.coefficient;
+          +		if (settings.getApplicationMode().getRouteTypeProfile() == net.osmand.binary.BinaryMapRouteReaderAdapter.RouteTypeRule.PROFILE_TRUCK) {
+          +			// truck: look farther ahead along the route
+          +			showDistanceToDrive *= 1.25f;
+          +		}
+           		if (nextTurn != null) {
+           			if (nextTurnInFocus != null && nextTurnInFocus.equals(nextTurn.directionInfo)) {
+           				showDistanceToDrive = nextTurn.distanceTo;
+          diff --git a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java
+          index f4505e9..34b1cdc 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/mapwidgets/widgets/AlarmWidget.java
+          @@ -29,6 +29,7 @@ import net.osmand.plus.base.MapViewTrackingUtilities;
+           import net.osmand.plus.helpers.AndroidUiHelper;
+           import net.osmand.plus.helpers.WaypointHelper;
+           import net.osmand.plus.routing.AlarmInfo;
+          +import net.osmand.plus.routing.OvertakingBan;
+           import net.osmand.plus.routing.RoutingHelper;
+           import net.osmand.plus.settings.backend.ApplicationMode;
+           import net.osmand.plus.settings.backend.OsmandSettings;
+          @@ -55,6 +56,12 @@ public class AlarmWidget {
+           	private final TextView widgetText;
+           	@Nullable
+           	private final TextView widgetBottomText;
+          +	@Nullable
+          +	private final View limitContainer;
+          +	@Nullable
+          +	private final View overtakingContainer;
+          +	@Nullable
+          +	private final ImageView overtakingIcon;
+           
+           	@Nullable
+           	private Bitmap widgetBitmap;
+          @@ -89,11 +96,17 @@ public class AlarmWidget {
+           			icon = mapActivity.findViewById(R.id.map_alarm_warning_icon);
+           			widgetText = mapActivity.findViewById(R.id.map_alarm_warning_text);
+           			widgetBottomText = mapActivity.findViewById(R.id.map_alarm_warning_text_bottom);
+          +			limitContainer = mapActivity.findViewById(R.id.map_alarm_limit_container);
+          +			overtakingContainer = mapActivity.findViewById(R.id.map_alarm_overtaking_container);
+          +			overtakingIcon = mapActivity.findViewById(R.id.map_alarm_overtaking_icon);
+           		} else {
+           			layout = null;
+           			icon = null;
+           			widgetText = null;
+           			widgetBottomText = null;
+          +			limitContainer = null;
+          +			overtakingContainer = null;
+          +			overtakingIcon = null;
+           		}
+           		this.app = app;
+           		routingHelper = app.getRoutingHelper();
+          @@ -199,8 +212,12 @@ public class AlarmWidget {
+           				}
+           			}
+           		}
+          +		boolean overtakingBan = updateOvertakingBan(shouldProcess);
+           		if (layout != null) {
+          -			AndroidUiHelper.updateVisibility(layout, visible);
+          +			AndroidUiHelper.updateVisibility(layout, visible || overtakingBan);
+          +			if (limitContainer != null) {
+          +				AndroidUiHelper.updateVisibility(limitContainer, visible);
+          +			}
+           		}
+           		if (!visible && drawBitmap) {
+           			widgetBitmap = null;
+          @@ -208,6 +225,23 @@ public class AlarmWidget {
+           		return true;
+           	}
+           
+          +	// truck: "no overtaking for trucks" sign next to the speed limit square
+          +	private boolean updateOvertakingBan(boolean shouldProcess) {
+          +		if (overtakingContainer == null) {
+          +			return false;
+          +		}
+          +		boolean show = false;
+          +		if (shouldProcess && settings.getApplicationMode().getRouteTypeProfile() == RouteTypeRule.PROFILE_TRUCK) {
+          +			OvertakingBan.State banState = OvertakingBan.getInstance().getState(app, routingHelper);
+          +			show = banState.visible;
+          +			if (overtakingIcon != null) {
+          +				overtakingIcon.setAlpha(banState.inZone ? 1f : 0.6f);
+          +			}
+          +		}
+          +		AndroidUiHelper.updateVisibility(overtakingContainer, show);
+          +		return show;
+          +	}
+          +
+           	@Nullable
+           	private AlarmInfo getTruckSpeedLimit() {
+           		SpeedConstants speedConstants = settings.SPEED_SYSTEM.get();
+          PATCH_EOF
+          git apply --verbose /tmp/p11.patch
+
+    - name: Restore overtaking data cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/ovt
+        key: ovt-v1-${{ github.run_id }}
+        restore-keys: |
+          ovt-v1-
+    - name: Fetch overtaking data (no overtaking for trucks)
+      working-directory: ./android
+      run: |
+          mkdir -p "$HOME/ovt" OsmAnd/assets
+          cat > /tmp/fetch_overtaking.py <<'PYEOF'
+          #!/usr/bin/env python3
+          """Download OSM ways with overtaking restrictions for trucks and pack them into a small binary file."""
+          import json, os, struct, sys, time, urllib.request, urllib.parse
+
+          OUT = sys.argv[1]
+          COUNTRIES = ["DE", "IT", "AT", "FR", "PL", "ES", "BE"]
+          MAX_AGE_DAYS = 14
+          MIRRORS = [
+              "https://overpass-api.de/api/interpreter",
+              "https://overpass.private.coffee/api/interpreter",
+              "https://overpass.kumi.systems/api/interpreter",
+          ]
+          HIGHWAYS = "motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified"
+          KEYS = ["overtaking:hgv", "overtaking", "overtaking:hgv:forward", "overtaking:hgv:backward",
+                  "overtaking:forward", "overtaking:backward"]
+
+
+          def log(msg):
+              print(msg, flush=True)
+
+
+          def read_count(path):
+              try:
+                  with open(path, "rb") as f:
+                      magic, count = struct.unpack(">ii", f.read(8))
+                      return count if magic == 0x4F565442 else -1
+              except Exception:
+                  return -1
+
+
+          def query(cc):
+              parts = ["[out:json][timeout:900];", 'area["ISO3166-1"="%s"][admin_level=2]->.a;(' % cc]
+              for k in KEYS:
+                  parts.append('way(area.a)["highway"~"^(%s)$"]["%s"="no"];' % (HIGHWAYS, k))
+              parts.append(");out tags geom;")
+              return "".join(parts)
+
+
+          def fetch(cc):
+              q = query(cc)
+              data = urllib.parse.urlencode({"data": q}).encode()
+              for attempt in range(1, 7):
+                  mirror = MIRRORS[(attempt - 1) % len(MIRRORS)] if attempt > 3 else MIRRORS[0]
+                  try:
+                      req = urllib.request.Request(mirror, data=data,
+                                                   headers={"User-Agent": "osmand-truck-build/1.0 (github actions; personal project)"})
+                      with urllib.request.urlopen(req, timeout=1000) as r:
+                          body = r.read()
+                      if body[:1] != b"{":
+                          raise RuntimeError("not json: %r" % body[:100])
+                      js = json.loads(body)
+                      if js.get("remark"):
+                          raise RuntimeError("remark: %s" % js["remark"][:120])
+                      return js.get("elements", [])
+                  except Exception as e:
+                      log("  %s attempt %d failed: %s" % (cc, attempt, str(e)[:200]))
+                      time.sleep(40 * attempt)
+              return None
+
+
+          def banned(t, direction):
+              for k in ("overtaking:hgv:" + direction, "overtaking:hgv", "overtaking:" + direction, "overtaking"):
+                  if k in t:
+                      return t[k] == "no"
+              return False
+
+
+          def main():
+              if os.path.exists(OUT):
+                  age_days = (time.time() - os.path.getmtime(OUT)) / 86400
+                  if age_days < MAX_AGE_DAYS and read_count(OUT) > 0:
+                      log("Existing data is fresh (%.1f days, %d ways), skipping download" % (age_days, read_count(OUT)))
+                      return 0
+              ways = {}
+              stats = []
+              for cc in COUNTRIES:
+                  log("Fetching %s ..." % cc)
+                  els = fetch(cc)
+                  if els is None:
+                      stats.append((cc, "failed"))
+                      continue
+                  n = 0
+                  for e in els:
+                      if e.get("type") != "way" or e["id"] in ways:
+                          continue
+                      t = e.get("tags", {})
+                      geom = e.get("geometry") or []
+                      if len(geom) < 2 or len(geom) > 60000:
+                          continue
+                      if t.get("oneway") == "-1":
+                          continue
+                      fwd = banned(t, "forward")
+                      bwd = banned(t, "backward")
+                      if not (fwd or bwd):
+                          continue
+                      oneway = t.get("oneway") in ("yes", "true", "1") or t.get("junction") in ("roundabout", "circular") \
+                          or (t.get("highway") == "motorway" and t.get("oneway") != "no")
+                      flags = (1 if fwd else 0) | (2 if bwd else 0) | (4 if oneway else 0)
+                      pts = [(int(round(p["lat"] * 1e6)), int(round(p["lon"] * 1e6))) for p in geom if p]
+                      ways[e["id"]] = (flags, pts)
+                      n += 1
+                  stats.append((cc, n))
+                  log("  %s: %d ways" % (cc, n))
+                  time.sleep(10)
+              if not ways:
+                  log("::warning::No overtaking data downloaded; the build continues without it")
+                  if os.path.exists(OUT):
+                      return 0
+              os.makedirs(os.path.dirname(OUT) or ".", exist_ok=True)
+              tmp = OUT + ".tmp"
+              with open(tmp, "wb") as f:
+                  f.write(struct.pack(">ii", 0x4F565442, len(ways)))
+                  for flags, pts in ways.values():
+                      f.write(struct.pack(">bH", flags, len(pts)))
+                      for lat, lon in pts:
+                          f.write(struct.pack(">ii", lat, lon))
+              os.replace(tmp, OUT)
+              size = os.path.getsize(OUT)
+              line = "Overtaking data: %d ways, %.1f MB; per country: %s" % (len(ways), size / 1e6, ", ".join("%s=%s" % s for s in stats))
+              log(line)
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a") as f:
+                      f.write(line + "\n")
+              return 0
+
+
+          if __name__ == "__main__":
+              try:
+                  sys.exit(main())
+              except Exception as ex:
+                  log("::warning::overtaking fetch error: %s" % ex)
+                  sys.exit(0)
+          PYEOF
+          python3 /tmp/fetch_overtaking.py "$HOME/ovt/overtaking_hgv.bin" || true
+          cp "$HOME/ovt/overtaking_hgv.bin" OsmAnd/assets/overtaking_hgv.bin || echo "no overtaking data, the feature stays off"
+          ls -la OsmAnd/assets | head -20
+    - name: Save overtaking data cache
+      if: always()
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: ~/ovt
+        key: ovt-v1-${{ github.run_id }}
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
