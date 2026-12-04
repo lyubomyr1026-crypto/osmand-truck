@@ -1881,22 +1881,37 @@ jobs:
         restore-keys: |
           ovt-v2-
     - name: Fetch overtaking data (no overtaking for trucks)
+      timeout-minutes: 100
+      continue-on-error: true
       working-directory: ./android
       run: |
           mkdir -p "$HOME/ovt/parts" OsmAnd/assets
           cat > /tmp/fetch_overtaking.py <<'PYEOF'
           #!/usr/bin/env python3
           """Build a small binary file with OSM ways that forbid overtaking for trucks.
-          Source: Geofabrik country extracts, filtered with osmium-tool and cached per country."""
+          Source: Geofabrik country extracts + osmium (resumable, multi-connection download, time-boxed per country);
+          Overpass API is tried first only as a quick shortcut and is switched off after the first failure.
+          Results are cached per country in <OUT dir>/parts, so slow countries are completed by later runs."""
           import json, os, shutil, struct, subprocess, sys, time
 
           OUT = sys.argv[1]
           PARTS_DIR = os.path.join(os.path.dirname(OUT), "parts")
           WORK = os.environ.get("OVT_WORK", "/tmp/ovt_work")
           MAX_AGE_DAYS = 14
+          TOTAL_BUDGET_S = int(os.environ.get("OVT_BUDGET_S", "5400"))
+          DL_ATTEMPT_CAP_S = int(os.environ.get("OVT_DL_CAP_S", "600"))
+          GEOFABRIK = os.environ.get("OVT_GEOFABRIK_BASE", "https://download.geofabrik.de")
+          OVERPASS_OK = [True]
+          MIN_BYTES = int(os.environ.get("OVT_MIN_BYTES", "1000"))
+          START = time.time()
           COUNTRIES = [
-              ("DE", "europe/germany"), ("IT", "europe/italy"), ("AT", "europe/austria"),
-              ("FR", "europe/france"), ("PL", "europe/poland"), ("ES", "europe/spain"), ("BE", "europe/belgium"),
+              ("DE", "europe/germany"), ("AT", "europe/austria"), ("BE", "europe/belgium"),
+              ("PL", "europe/poland"), ("IT", "europe/italy"), ("FR", "europe/france"), ("ES", "europe/spain"),
+          ]
+          ENDPOINTS = os.environ.get("OVT_ENDPOINTS", "").split() or [
+              "https://overpass-api.de/api/interpreter",
+              "https://overpass.kumi.systems/api/interpreter",
+              "https://overpass.private.coffee/api/interpreter",
           ]
           HIGHWAYS = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
                       "secondary", "secondary_link", "tertiary", "tertiary_link", "unclassified"}
@@ -1906,6 +1921,10 @@ jobs:
 
           def log(msg):
               print(msg, flush=True)
+
+
+          def left():
+              return TOTAL_BUDGET_S - (time.time() - START)
 
 
           def read_ways_bin(path):
@@ -1921,7 +1940,7 @@ jobs:
                           for _ in range(np):
                               lat, lon = struct.unpack(">ii", f.read(8))
                               pts.append((lat, lon))
-                          ways[f"{os.path.basename(path)}:{idx}"] = (flags, pts)
+                          ways["%s:%d" % (os.path.basename(path), idx)] = (flags, pts)
                   return ways
               except Exception:
                   return None
@@ -1946,27 +1965,6 @@ jobs:
                   raise RuntimeError("%s failed (%d): %s" % (cmd[0], r.returncode, (r.stderr or r.stdout).strip()[:300]))
 
 
-          def download(path, rel):
-              test = os.environ.get("OVT_TEST_PBF")
-              if test:
-                  shutil.copy(test, path)
-                  return
-              url = "https://download.geofabrik.de/%s-latest.osm.pbf" % rel
-              last = None
-              for attempt in range(1, 4):
-                  try:
-                      run(["curl", "-4", "-sSL", "--retry", "3", "--retry-delay", "15", "--connect-timeout", "30",
-                           "--max-time", "1800", "-o", path, url])
-                      if os.path.getsize(path) > 1000:
-                          return
-                      raise RuntimeError("downloaded file is too small")
-                  except Exception as e:
-                      last = e
-                      log("  download attempt %d failed: %s" % (attempt, str(e)[:200]))
-                      time.sleep(15 * attempt)
-              raise last
-
-
           def banned(t, direction):
               for k in ("overtaking:hgv:" + direction, "overtaking:hgv", "overtaking:" + direction, "overtaking"):
                   if k in t:
@@ -1974,17 +1972,122 @@ jobs:
               return False
 
 
-          def process_country(cc, rel):
+          def make_way(t, coords):
+              """coords: list of (lon, lat). Returns (flags, pts) or None."""
+              if t.get("highway") not in HIGHWAYS or t.get("oneway") == "-1":
+                  return None
+              if len(coords) < 2 or len(coords) > 60000:
+                  return None
+              fwd = banned(t, "forward")
+              bwd = banned(t, "backward")
+              if not (fwd or bwd):
+                  return None
+              oneway = t.get("oneway") in ("yes", "true", "1") or t.get("junction") in ("roundabout", "circular") \
+                  or (t.get("highway") == "motorway" and t.get("oneway") != "no")
+              flags = (1 if fwd else 0) | (2 if bwd else 0) | (4 if oneway else 0)
+              pts = [(int(round(c[1] * 1e6)), int(round(c[0] * 1e6))) for c in coords]
+              return flags, pts
+
+
+          # ---------- Overpass ----------
+          def overpass_query(cc):
+              hw = "|".join(sorted(HIGHWAYS))
+              parts = "".join('way(area.a)["highway"~"^(%s)$"]["%s"="no"];' % (hw, k) for k in KEYS)
+              return ('[out:json][timeout:420][maxsize:1500000000];'
+                      'area["ISO3166-1"="%s"][admin_level=2]->.a;(%s);out tags geom;') % (cc, parts)
+
+
+          def process_overpass(cc):
+              os.makedirs(WORK, exist_ok=True)
+              qfile = os.path.join(WORK, cc + ".ql")
+              rfile = os.path.join(WORK, cc + ".json")
+              with open(qfile, "w") as f:
+                  f.write(overpass_query(cc))
+              last = None
+              try:
+                  for url in ENDPOINTS[:2]:
+                      if left() < 600:
+                          raise RuntimeError("time budget exhausted")
+                      t0 = time.time()
+                      try:
+                          run(["curl", "-4", "-sS", "--connect-timeout", "20", "--max-time", "120",
+                               "--fail", "--data-urlencode", "data@" + qfile, "-o", rfile, url])
+                          with open(rfile, encoding="utf-8") as f:
+                              data = json.load(f)
+                          remark = str(data.get("remark", ""))
+                          if "error" in remark.lower() or "timed out" in remark.lower() or "out of memory" in remark.lower():
+                              raise RuntimeError("overpass remark: " + remark[:150])
+                          ways = {}
+                          for el in data.get("elements", []):
+                              if el.get("type") != "way":
+                                  continue
+                              geom = el.get("geometry") or []
+                              if any(p is None for p in geom):
+                                  continue
+                              w = make_way(el.get("tags") or {}, [(p["lon"], p["lat"]) for p in geom])
+                              if w:
+                                  ways["w%d" % el["id"]] = w
+                          if not ways:
+                              raise RuntimeError("overpass returned no ways")
+                          log("  %s overpass ok via %s: %d ways (%.0fs)" % (cc, url.split("/")[2], len(ways), time.time() - t0))
+                          return ways
+                      except Exception as e:
+                          last = e
+                          log("  %s overpass (%s) failed: %s" % (cc, url.split("/")[2], str(e)[:200]))
+                  raise last
+              finally:
+                  for p in (qfile, rfile):
+                      try:
+                          os.remove(p)
+                      except OSError:
+                          pass
+
+
+          # ---------- Geofabrik fallback (limited time) ----------
+          def download(path, url):
+              """Resumable download, several attempts, each capped; partial data is kept between attempts."""
+              last = None
+              for attempt in range(1, 4):
+                  cap = int(min(DL_ATTEMPT_CAP_S, left() - 150))
+                  if cap < 60:
+                      raise RuntimeError("time budget exhausted")
+                  t0 = time.time()
+                  try:
+                      if shutil.which("aria2c"):
+                          cmd = ["aria2c", "-x8", "-s8", "-k4M", "--timeout=60", "--max-tries=2", "--continue=true",
+                                 "--allow-overwrite=true", "--auto-file-renaming=false", "--console-log-level=error",
+                                 "--summary-interval=0", "-d", os.path.dirname(path), "-o", os.path.basename(path), url]
+                      else:
+                          cmd = ["curl", "-4", "-sSL", "--fail", "-C", "-", "--connect-timeout", "30",
+                                 "--max-time", str(cap), "-o", path, url]
+                      r = subprocess.run(cmd, capture_output=True, text=True, timeout=cap)
+                      if r.returncode != 0:
+                          raise RuntimeError("%s failed (%d): %s" % (cmd[0], r.returncode, (r.stderr or r.stdout).strip()[:200]))
+                      if os.path.getsize(path) > MIN_BYTES:
+                          return
+                      raise RuntimeError("downloaded file is too small")
+                  except subprocess.TimeoutExpired:
+                      last = RuntimeError("download attempt capped at %ds (%.0f MB so far)" % (
+                          cap, (os.path.getsize(path) if os.path.exists(path) else 0) / 1e6))
+                  except Exception as e:
+                      last = e
+                  log("  download attempt %d failed: %s" % (attempt, str(last)[:200]))
+                  time.sleep(10)
+              raise last
+
+
+          def process_geofabrik(cc, rel):
               os.makedirs(WORK, exist_ok=True)
               pbf = os.path.join(WORK, cc + ".osm.pbf")
               filt = os.path.join(WORK, cc + ".filtered.osm.pbf")
               seq = os.path.join(WORK, cc + ".geojsonseq")
-              country_ways = {}
+              ways = {}
               try:
+                  if not shutil.which("osmium"):
+                      raise RuntimeError("osmium is not installed")
                   t0 = time.time()
-                  download(pbf, rel)
-                  log("  %s downloaded: %.0f MB (%.0fs)" % (cc, os.path.getsize(pbf) / 1e6, time.time() - t0))
-                  t1 = time.time()
+                  download(pbf, "%s/%s-latest.osm.pbf" % (GEOFABRIK, rel))
+                  log("  %s geofabrik downloaded: %.0f MB (%.0fs)" % (cc, os.path.getsize(pbf) / 1e6, time.time() - t0))
                   run(["osmium", "tags-filter", pbf] + ["w/%s=no" % k for k in KEYS] + ["-o", filt, "--overwrite"])
                   os.remove(pbf)
                   run(["osmium", "export", filt, "-f", "geojsonseq", "--add-unique-id=type_id",
@@ -1997,25 +2100,12 @@ jobs:
                               continue
                           feat = json.loads(line)
                           fid = feat.get("id")
-                          if fid in country_ways:
+                          if fid in ways:
                               continue
-                          t = feat.get("properties") or {}
-                          if t.get("highway") not in HIGHWAYS or t.get("oneway") == "-1":
-                              continue
-                          coords = (feat.get("geometry") or {}).get("coordinates") or []
-                          if len(coords) < 2 or len(coords) > 60000:
-                              continue
-                          fwd = banned(t, "forward")
-                          bwd = banned(t, "backward")
-                          if not (fwd or bwd):
-                              continue
-                          oneway = t.get("oneway") in ("yes", "true", "1") or t.get("junction") in ("roundabout", "circular") \
-                              or (t.get("highway") == "motorway" and t.get("oneway") != "no")
-                          flags = (1 if fwd else 0) | (2 if bwd else 0) | (4 if oneway else 0)
-                          pts = [(int(round(c[1] * 1e6)), int(round(c[0] * 1e6))) for c in coords]
-                          country_ways[fid] = (flags, pts)
-                  log("  %s parsed: %d ways (%.0fs)" % (cc, len(country_ways), time.time() - t1))
-                  return country_ways
+                          w = make_way(feat.get("properties") or {}, (feat.get("geometry") or {}).get("coordinates") or [])
+                          if w:
+                              ways[fid] = w
+                  return ways
               finally:
                   for p in (pbf, filt, seq):
                       try:
@@ -2024,23 +2114,40 @@ jobs:
                           pass
 
 
+          def process_country(cc, rel):
+              if OVERPASS_OK[0]:
+                  try:
+                      return process_overpass(cc)
+                  except Exception as e:
+                      OVERPASS_OK[0] = False
+                      log("  Overpass disabled for this run (%s); using geofabrik" % str(e)[:150])
+              if left() < 300:
+                  raise RuntimeError("no time left for fallback")
+              return process_geofabrik(cc, rel)
+
+
           def main():
-              if not shutil.which("osmium"):
-                  log("::warning::osmium is not installed; the build continues without overtaking data")
-                  return 0
               os.makedirs(PARTS_DIR, exist_ok=True)
               all_ways = []
               stats = []
               for cc, rel in COUNTRIES:
                   part_file = os.path.join(PARTS_DIR, cc + ".bin")
-                  if os.path.exists(part_file):
+                  cached = read_ways_bin(part_file) if os.path.exists(part_file) else None
+                  if cached:
                       age_days = (time.time() - os.path.getmtime(part_file)) / 86400
-                      cached = read_ways_bin(part_file)
-                      if cached is not None and len(cached) > 0 and age_days < MAX_AGE_DAYS:
+                      if age_days < MAX_AGE_DAYS:
                           all_ways.extend(cached.values())
-                          stats.append((cc, f"{len(cached)}(cached)"))
+                          stats.append((cc, "%d(cached)" % len(cached)))
                           log("Using cached %s: %d ways (%.1f days old)" % (cc, len(cached), age_days))
                           continue
+                  if left() < 200:
+                      log("Time budget exhausted, skipping %s" % cc)
+                      if cached:
+                          all_ways.extend(cached.values())
+                          stats.append((cc, "%d(stale-cache)" % len(cached)))
+                      else:
+                          stats.append((cc, "skipped"))
+                      continue
                   log("Processing %s ..." % cc)
                   try:
                       c_ways = process_country(cc, rel)
@@ -2050,10 +2157,9 @@ jobs:
                       stats.append((cc, len(c_ways)))
                   except Exception as e:
                       log("  %s failed: %s" % (cc, str(e)[:300]))
-                      cached = read_ways_bin(part_file)
                       if cached:
                           all_ways.extend(cached.values())
-                          stats.append((cc, f"{len(cached)}(stale-cache)"))
+                          stats.append((cc, "%d(stale-cache)" % len(cached)))
                       else:
                           stats.append((cc, "failed"))
               if not all_ways:
@@ -2061,7 +2167,8 @@ jobs:
                   return 0
               write_ways_bin(OUT, all_ways)
               size = os.path.getsize(OUT)
-              line = "Overtaking data: %d ways, %.1f MB; per country: %s" % (len(all_ways), size / 1e6, ", ".join("%s=%s" % s for s in stats))
+              line = "Overtaking data: %d ways, %.1f MB; per country: %s" % (
+                  len(all_ways), size / 1e6, ", ".join("%s=%s" % s for s in stats))
               log(line)
               summary = os.environ.get("GITHUB_STEP_SUMMARY")
               if summary:
@@ -2078,7 +2185,7 @@ jobs:
                   sys.exit(0)
           PYEOF
           sudo apt-get update -qq || true
-          sudo apt-get install -y -qq osmium-tool || true
+          sudo apt-get install -y -qq osmium-tool aria2 || true
           sudo mkdir -p /mnt/ovt && sudo chown "$USER" /mnt/ovt || true
           df -h / /mnt | head -5
           OVT_WORK=/mnt/ovt python3 /tmp/fetch_overtaking.py "$HOME/ovt/overtaking_hgv.bin" || true
