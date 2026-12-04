@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 300
 
     steps:
     - name: checkout OsmAnd (pinned version)
@@ -1877,20 +1877,21 @@ jobs:
       uses: actions/cache/restore@v4
       with:
         path: ~/ovt
-        key: ovt-v1-${{ github.run_id }}
+        key: ovt-v2-${{ github.run_id }}
         restore-keys: |
-          ovt-v1-
+          ovt-v2-
     - name: Fetch overtaking data (no overtaking for trucks)
       working-directory: ./android
       run: |
-          mkdir -p "$HOME/ovt" OsmAnd/assets
+          mkdir -p "$HOME/ovt/parts" OsmAnd/assets
           cat > /tmp/fetch_overtaking.py <<'PYEOF'
           #!/usr/bin/env python3
           """Build a small binary file with OSM ways that forbid overtaking for trucks.
-          Source: Geofabrik country extracts, filtered with osmium-tool (no Overpass needed)."""
+          Source: Geofabrik country extracts, filtered with osmium-tool and cached per country."""
           import json, os, shutil, struct, subprocess, sys, time
 
           OUT = sys.argv[1]
+          PARTS_DIR = os.path.join(os.path.dirname(OUT), "parts")
           WORK = os.environ.get("OVT_WORK", "/tmp/ovt_work")
           MAX_AGE_DAYS = 14
           COUNTRIES = [
@@ -1907,13 +1908,36 @@ jobs:
               print(msg, flush=True)
 
 
-          def read_count(path):
+          def read_ways_bin(path):
+              ways = {}
               try:
                   with open(path, "rb") as f:
                       magic, count = struct.unpack(">ii", f.read(8))
-                      return count if magic == 0x4F565442 else -1
+                      if magic != 0x4F565442 or count < 0:
+                          return None
+                      for idx in range(count):
+                          flags, np = struct.unpack(">bH", f.read(3))
+                          pts = []
+                          for _ in range(np):
+                              lat, lon = struct.unpack(">ii", f.read(8))
+                              pts.append((lat, lon))
+                          ways[f"{os.path.basename(path)}:{idx}"] = (flags, pts)
+                  return ways
               except Exception:
-                  return -1
+                  return None
+
+
+          def write_ways_bin(path, ways_iterable):
+              items = list(ways_iterable)
+              os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+              tmp = path + ".tmp"
+              with open(tmp, "wb") as f:
+                  f.write(struct.pack(">ii", 0x4F565442, len(items)))
+                  for flags, pts in items:
+                      f.write(struct.pack(">bH", flags, len(pts)))
+                      for lat, lon in pts:
+                          f.write(struct.pack(">ii", lat, lon))
+              os.replace(tmp, path)
 
 
           def run(cmd):
@@ -1932,14 +1956,14 @@ jobs:
               for attempt in range(1, 4):
                   try:
                       run(["curl", "-4", "-sSL", "--retry", "3", "--retry-delay", "15", "--connect-timeout", "30",
-                           "--max-time", "3000", "-o", path, url])
+                           "--max-time", "1800", "-o", path, url])
                       if os.path.getsize(path) > 1000:
                           return
                       raise RuntimeError("downloaded file is too small")
                   except Exception as e:
                       last = e
                       log("  download attempt %d failed: %s" % (attempt, str(e)[:200]))
-                      time.sleep(20 * attempt)
+                      time.sleep(15 * attempt)
               raise last
 
 
@@ -1950,19 +1974,22 @@ jobs:
               return False
 
 
-          def process_country(cc, rel, ways):
+          def process_country(cc, rel):
               os.makedirs(WORK, exist_ok=True)
               pbf = os.path.join(WORK, cc + ".osm.pbf")
               filt = os.path.join(WORK, cc + ".filtered.osm.pbf")
               seq = os.path.join(WORK, cc + ".geojsonseq")
+              country_ways = {}
               try:
+                  t0 = time.time()
                   download(pbf, rel)
-                  log("  %s downloaded: %.0f MB" % (cc, os.path.getsize(pbf) / 1e6))
+                  log("  %s downloaded: %.0f MB (%.0fs)" % (cc, os.path.getsize(pbf) / 1e6, time.time() - t0))
+                  t1 = time.time()
                   run(["osmium", "tags-filter", pbf] + ["w/%s=no" % k for k in KEYS] + ["-o", filt, "--overwrite"])
                   os.remove(pbf)
                   run(["osmium", "export", filt, "-f", "geojsonseq", "--add-unique-id=type_id",
                        "--geometry-types=linestring", "-o", seq, "--overwrite"])
-                  n = 0
+                  os.remove(filt)
                   with open(seq, encoding="utf-8") as f:
                       for line in f:
                           line = line.strip("\x1e \r\n\t")
@@ -1970,7 +1997,7 @@ jobs:
                               continue
                           feat = json.loads(line)
                           fid = feat.get("id")
-                          if fid in ways:
+                          if fid in country_ways:
                               continue
                           t = feat.get("properties") or {}
                           if t.get("highway") not in HIGHWAYS or t.get("oneway") == "-1":
@@ -1986,9 +2013,9 @@ jobs:
                               or (t.get("highway") == "motorway" and t.get("oneway") != "no")
                           flags = (1 if fwd else 0) | (2 if bwd else 0) | (4 if oneway else 0)
                           pts = [(int(round(c[1] * 1e6)), int(round(c[0] * 1e6))) for c in coords]
-                          ways[fid] = (flags, pts)
-                          n += 1
-                  return n
+                          country_ways[fid] = (flags, pts)
+                  log("  %s parsed: %d ways (%.0fs)" % (cc, len(country_ways), time.time() - t1))
+                  return country_ways
               finally:
                   for p in (pbf, filt, seq):
                       try:
@@ -1998,46 +2025,43 @@ jobs:
 
 
           def main():
-              if os.path.exists(OUT):
-                  age_days = (time.time() - os.path.getmtime(OUT)) / 86400
-                  if age_days < MAX_AGE_DAYS and read_count(OUT) > 0:
-                      log("Existing data is fresh (%.1f days, %d ways), skipping download" % (age_days, read_count(OUT)))
-                      return 0
               if not shutil.which("osmium"):
                   log("::warning::osmium is not installed; the build continues without overtaking data")
                   return 0
-              ways = {}
+              os.makedirs(PARTS_DIR, exist_ok=True)
+              all_ways = []
               stats = []
-              failed_in_row = 0
               for cc, rel in COUNTRIES:
-                  if failed_in_row >= 2:
-                      stats.append((cc, "skipped"))
-                      continue
+                  part_file = os.path.join(PARTS_DIR, cc + ".bin")
+                  if os.path.exists(part_file):
+                      age_days = (time.time() - os.path.getmtime(part_file)) / 86400
+                      cached = read_ways_bin(part_file)
+                      if cached is not None and len(cached) > 0 and age_days < MAX_AGE_DAYS:
+                          all_ways.extend(cached.values())
+                          stats.append((cc, f"{len(cached)}(cached)"))
+                          log("Using cached %s: %d ways (%.1f days old)" % (cc, len(cached), age_days))
+                          continue
                   log("Processing %s ..." % cc)
                   try:
-                      n = process_country(cc, rel, ways)
-                      stats.append((cc, n))
-                      failed_in_row = 0
-                      log("  %s: %d ways" % (cc, n))
+                      c_ways = process_country(cc, rel)
+                      if c_ways:
+                          write_ways_bin(part_file, c_ways.values())
+                          all_ways.extend(c_ways.values())
+                      stats.append((cc, len(c_ways)))
                   except Exception as e:
-                      stats.append((cc, "failed"))
-                      failed_in_row += 1
                       log("  %s failed: %s" % (cc, str(e)[:300]))
-              if not ways:
+                      cached = read_ways_bin(part_file)
+                      if cached:
+                          all_ways.extend(cached.values())
+                          stats.append((cc, f"{len(cached)}(stale-cache)"))
+                      else:
+                          stats.append((cc, "failed"))
+              if not all_ways:
                   log("::warning::No overtaking data produced; the build continues without it")
-                  if os.path.exists(OUT):
-                      return 0
-              os.makedirs(os.path.dirname(OUT) or ".", exist_ok=True)
-              tmp = OUT + ".tmp"
-              with open(tmp, "wb") as f:
-                  f.write(struct.pack(">ii", 0x4F565442, len(ways)))
-                  for flags, pts in ways.values():
-                      f.write(struct.pack(">bH", flags, len(pts)))
-                      for lat, lon in pts:
-                          f.write(struct.pack(">ii", lat, lon))
-              os.replace(tmp, OUT)
+                  return 0
+              write_ways_bin(OUT, all_ways)
               size = os.path.getsize(OUT)
-              line = "Overtaking data: %d ways, %.1f MB; per country: %s" % (len(ways), size / 1e6, ", ".join("%s=%s" % s for s in stats))
+              line = "Overtaking data: %d ways, %.1f MB; per country: %s" % (len(all_ways), size / 1e6, ", ".join("%s=%s" % s for s in stats))
               log(line)
               summary = os.environ.get("GITHUB_STEP_SUMMARY")
               if summary:
@@ -2066,7 +2090,7 @@ jobs:
       uses: actions/cache/save@v4
       with:
         path: ~/ovt
-        key: ovt-v1-${{ github.run_id }}
+        key: ovt-v2-${{ github.run_id }}
 
     - name: Grant execute permission for gradlew
       working-directory: ./android
