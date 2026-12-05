@@ -2205,6 +2205,20 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
+    - name: Make the APK non-debuggable (faster Java code)
+      working-directory: ./android
+      run: |
+          python3 - <<'PYX'
+          p = "OsmAnd/build.gradle"
+          s = open(p).read()
+          old = "\t\tdebug {\n\t\t\tsigningConfig signingConfigs.development\n\t\t}"
+          new = "\t\tdebug {\n\t\t\tsigningConfig signingConfigs.development\n\t\t\tdebuggable false\n\t\t}"
+          if s.count(old) == 1:
+              open(p, "w").write(s.replace(old, new))
+              print("debuggable=false applied")
+          else:
+              print("debug buildType block not found, skipped")
+          PYX
     - name: Build with Gradle (3D version, OpenGL)
       working-directory: ./android
       run: ./gradlew assembleAndroidFullOpenglFatDebug -x :OsmAnd-java:test
