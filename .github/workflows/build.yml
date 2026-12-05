@@ -2205,6 +2205,20 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
+    - name: Show POI markers on the map only when zoomed in (thousands of dots slow the map)
+      working-directory: ./android
+      run: |
+          python3 - <<'PYZ'
+          p = "OsmAnd/src/net/osmand/plus/views/layers/POIMapLayer.java"
+          s = open(p).read()
+          old = "private static final int START_ZOOM = 5;"
+          new = "private static final int START_ZOOM = 11;"
+          if s.count(old) == 1:
+              open(p, "w").write(s.replace(old, new))
+              print("POI map start zoom = 11")
+          else:
+              print("anchor not found, skipped")
+          PYZ
     - name: Make the APK non-debuggable (faster Java code)
       working-directory: ./android
       run: |
@@ -2219,20 +2233,6 @@ jobs:
           else:
               print("debug buildType block not found, skipped")
           PYX
-    - name: Experiment - larger far-view distance of the 3D map (route is cut at the far end)
-      working-directory: ./android
-      run: |
-          python3 - <<'PYV'
-          p = "OsmAnd/src/net/osmand/plus/views/MapViewWithLayers.java"
-          s = open(p).read()
-          old = "\t\t\tatlasMapRendererView.setElevationAngle(elevationAngle);\n"
-          new = old + "\t\t\tatlasMapRendererView.setVisibleDistance(10000f);\n"
-          if s.count(old) == 1:
-              open(p, "w").write(s.replace(old, new))
-              print("visible distance 10000 applied")
-          else:
-              print("anchor not found, skipped")
-          PYV
     - name: Disable lint-vital checks (they only slow the build or fail it)
       run: |
           mkdir -p ~/.gradle/init.d
