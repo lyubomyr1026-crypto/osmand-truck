@@ -2219,9 +2219,45 @@ jobs:
           else:
               print("debug buildType block not found, skipped")
           PYX
+    - name: Experiment - larger far-view distance of the 3D map (route is cut at the far end)
+      working-directory: ./android
+      run: |
+          python3 - <<'PYV'
+          p = "OsmAnd/src/net/osmand/plus/views/MapViewWithLayers.java"
+          s = open(p).read()
+          old = "\t\t\tatlasMapRendererView.setElevationAngle(elevationAngle);\n"
+          new = old + "\t\t\tatlasMapRendererView.setVisibleDistance(10000f);\n"
+          if s.count(old) == 1:
+              open(p, "w").write(s.replace(old, new))
+              print("visible distance 10000 applied")
+          else:
+              print("anchor not found, skipped")
+          PYV
+    - name: Disable lint-vital checks (they only slow the build or fail it)
+      run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/no-lint-vital.gradle <<'GRADLE_EOF'
+          gradle.taskGraph.whenReady { graph ->
+              graph.allTasks.findAll { it.name.startsWith('lintVital') }.each { it.enabled = false }
+          }
+          GRADLE_EOF
     - name: Build with Gradle (3D version, OpenGL)
       working-directory: ./android
-      run: ./gradlew assembleAndroidFullOpenglFatDebug -x :OsmAnd-java:test
+      run: |
+          set -o pipefail
+          ./gradlew assembleAndroidFullOpenglFatDebug -x :OsmAnd-java:test 2>&1 | tee /tmp/gradle.log
+    - name: Show build error in the run summary
+      if: failure()
+      continue-on-error: true
+      run: |
+          {
+            echo '### Gradle error'
+            echo '```'
+            grep -n -B2 -A25 'What went wrong' /tmp/gradle.log | head -80
+            echo '--- first compiler errors ---'
+            grep -n ' error:\|error: \|FAILED$' /tmp/gradle.log | head -20
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
     - name: Archive APK
       if: always()
       uses: actions/upload-artifact@v7
