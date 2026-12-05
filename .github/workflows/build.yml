@@ -1825,53 +1825,31 @@ jobs:
            		}
            		if (nextTurn != null) {
            			if (nextTurnInFocus != null && nextTurnInFocus.equals(nextTurn.directionInfo)) {
-          diff --git a/OsmAnd/src/net/osmand/plus/views/layers/RouteLayer.java b/OsmAnd/src/net/osmand/plus/views/layers/RouteLayer.java
-          index 096f908..ce7aaf2 100644
-          --- a/OsmAnd/src/net/osmand/plus/views/layers/RouteLayer.java
-          +++ b/OsmAnd/src/net/osmand/plus/views/layers/RouteLayer.java
-          @@ -52,6 +52,11 @@ import java.util.List;
-           
-           public class RouteLayer extends BaseRouteLayer implements IContextMenuProvider {
-           
-          +	private static final double ROUTE_EXTRA_PAD_DEG = 1.5;
-          +	private static final float ROUTE_REBUILD_DISTANCE_M = 20000f;
-          +	@Nullable
-          +	private Location routeBuildLocation;
-          +
-           	private static final Log LOG = PlatformUtil.getLog(RouteLayer.class);
-           
-           	private final RoutingHelper helper;
-          @@ -216,6 +221,13 @@ public class RouteLayer extends BaseRouteLayer implements IContextMenuProvider {
+          diff --git a/OsmAnd/src/net/osmand/plus/views/OsmandMapTileView.java b/OsmAnd/src/net/osmand/plus/views/OsmandMapTileView.java
+          index bd2f942..90dd9c3 100644
+          --- a/OsmAnd/src/net/osmand/plus/views/OsmandMapTileView.java
+          +++ b/OsmAnd/src/net/osmand/plus/views/OsmandMapTileView.java
+          @@ -2308,7 +2308,8 @@ public class OsmandMapTileView implements IMapDownloaderCallback {
+           			if (maxRederingThreadsLimit > 0) {
+           				mapRenderer.setResourceWorkerThreadsLimit(maxRederingThreadsLimit);
+           			} else {
+          -				mapRenderer.setResourceWorkerThreadsLimit(mapRenderer.getDefaultWorkerThreadsLimit() / 2);
+          +				// all available worker threads load map tiles and the route (the default uses only half of them)
+          +				mapRenderer.setResourceWorkerThreadsLimit(mapRenderer.getDefaultWorkerThreadsLimit());
+           			}
            		}
-           		QuadRect latlonRect = cp.getLatLonBounds();
-           		QuadRect correctedQuadRect = getCorrectedQuadRect(latlonRect);
-          +		if (hasMapRenderer()) {
-          +			// tilted far 3D view shows much more than the flat tile box: build a long stretch of the route at once
-          +			correctedQuadRect = new QuadRect(correctedQuadRect.left - ROUTE_EXTRA_PAD_DEG,
-          +					correctedQuadRect.top + ROUTE_EXTRA_PAD_DEG,
-          +					correctedQuadRect.right + ROUTE_EXTRA_PAD_DEG,
-          +					correctedQuadRect.bottom - ROUTE_EXTRA_PAD_DEG);
-          +		}
-           		drawLocations(tileBox, canvas, correctedQuadRect.top, correctedQuadRect.left,
-           				correctedQuadRect.bottom, correctedQuadRect.right);
            	}
-          @@ -561,9 +573,13 @@ public class RouteLayer extends BaseRouteLayer implements IContextMenuProvider {
-           			if (routeGeometry.hasMapRenderer()) {
-           				renderState.updateRouteState(lastProjection, startLocationIndex, actualColoringType, routeLineColor,
-           						routeLineWidth, route.getCurrentRoute(), tileBox.getZoom(), shouldShowTurnArrows, shouldShowDirectionArrows);
-          -				draw = routeUpdated || renderState.shouldRebuildRoute || mapActivityInvalidated || mapRendererChanged;
-          +				boolean farFromBuild = lastProjection != null && (routeBuildLocation == null
-          +						|| lastProjection.distanceTo(routeBuildLocation) > ROUTE_REBUILD_DISTANCE_M);
-          +				draw = routeUpdated || renderState.shouldRebuildRoute || mapActivityInvalidated || mapRendererChanged
-          +						|| farFromBuild;
-           				if (draw) {
-           					routeGeometry.resetSymbolProviders();
-          +					routeBuildLocation = lastProjection;
-           				} else {
-           					draw = renderState.shouldUpdateRoute;
-           				}
           PATCH_EOF
           git apply --verbose /tmp/p12.patch
+          python3 - <<'MAN_EOF'
+          p = 'OsmAnd/AndroidManifest.xml'
+          s = open(p).read()
+          a = '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />'
+          assert s.count(a) == 1
+          if 'MANAGE_EXTERNAL_STORAGE' not in s:
+              s = s.replace(a, a + '\n\t<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />', 1)
+          open(p, 'w').write(s)
+          MAN_EOF
 
     - name: Restore overtaking data cache
       uses: actions/cache/restore@v4
