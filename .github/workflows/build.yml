@@ -2183,20 +2183,73 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
-    - name: Show POI markers on the map only when zoomed in (thousands of dots slow the map)
+    - name: POI icons on the map only while navigating and zoomed in; the side panel works independently of the map layer
       working-directory: ./android
       run: |
-          python3 - <<'PYZ'
-          p = "OsmAnd/src/net/osmand/plus/views/layers/POIMapLayer.java"
-          s = open(p).read()
-          old = "private static final int START_ZOOM = 5;"
-          new = "private static final int START_ZOOM = 11;"
-          if s.count(old) == 1:
-              open(p, "w").write(s.replace(old, new))
-              print("POI map start zoom = 11")
-          else:
-              print("anchor not found, skipped")
-          PYZ
+          python3 - <<'POI_PY_EOF'
+          import sys
+
+          BASE = "OsmAnd/src/net/osmand/plus/"
+
+
+          def edit(path, old, new):
+              p = BASE + path
+              s = open(p, encoding="utf-8").read()
+              if s.count(old) != 1:
+                  sys.exit("ERROR: anchor not found exactly once in %s: %r" % (path, old[:70]))
+              open(p, "w", encoding="utf-8").write(s.replace(old, new))
+              print("patched", path)
+
+
+          # 1) new setting: show POI icons on the map outside navigation (off by default)
+          edit("settings/backend/OsmandSettings.java",
+               "\tpublic final OsmandPreference<Boolean> TURN_BY_TURN_DIRECTIONS = ",
+               "\t// truck: POI icons on the map outside of navigation (off by default); the selected categories always work for the side panel\n"
+               "\tpublic final OsmandPreference<Boolean> TRUCK_SHOW_POI_ON_MAP = new BooleanPreference(this, \"truck_show_poi_on_map\", false).makeProfile().cache();\n\n"
+               "\tpublic final OsmandPreference<Boolean> TURN_BY_TURN_DIRECTIONS = ")
+
+          # 2) the POI layer on the map: only while navigating (or switched on by hand) and only when zoomed in
+          edit("views/layers/POIMapLayer.java",
+               "\tprivate static final int START_ZOOM_ROUTE_TRACK = 11;\n",
+               "\tprivate static final int START_ZOOM_ROUTE_TRACK = 11;\n"
+               "\t// truck: POI icons are drawn on the map from this zoom level only (zoomed out = nothing)\n"
+               "\tprivate static final int TRUCK_POI_MIN_ZOOM = 12;\n")
+          edit("views/layers/POIMapLayer.java",
+               "\tprivate boolean shouldDraw(int zoom) {\n"
+               "\t\tif (!filters.isEmpty() && zoom >= START_ZOOM || customObjectsDelegate != null) {\n",
+               "\t// truck: icons on the map only while navigating or when switched on by hand, and only when zoomed in.\n"
+               "\t// The selected categories stay selected, so the side panel and the route list keep working.\n"
+               "\tprivate boolean truckPoiAllowed(int zoom) {\n"
+               "\t\tif (zoom < TRUCK_POI_MIN_ZOOM) {\n"
+               "\t\t\treturn false;\n"
+               "\t\t}\n"
+               "\t\treturn routingHelper.isFollowingMode() || app.getSettings().TRUCK_SHOW_POI_ON_MAP.get();\n"
+               "\t}\n\n"
+               "\tprivate boolean shouldDraw(int zoom) {\n"
+               "\t\tif (customObjectsDelegate == null && !truckPoiAllowed(zoom)) {\n"
+               "\t\t\treturn false;\n"
+               "\t\t}\n"
+               "\t\tif (!filters.isEmpty() && zoom >= START_ZOOM || customObjectsDelegate != null) {\n")
+
+          # 3) the "POI layer" switch in "Configure map" only shows/hides icons; it no longer clears the selected categories
+          edit("configmap/MapLayerMenuListener.java",
+               "\t\t\tpoiFiltersHelper.clearGeneralSelectedPoiFilters();\n"
+               "\t\t\tif (isChecked) {\n"
+               "\t\t\t\tshowPoiFilterDialog(uiAdapter, item);\n"
+               "\t\t\t} else {\n"
+               "\t\t\t\titem.setDescription(poiFiltersHelper.getGeneralSelectedPoiFiltersName());\n"
+               "\t\t\t}\n",
+               "\t\t\t// truck: the switch only shows/hides POI icons on the map; the selected categories stay (the side panel uses them)\n"
+               "\t\t\tsettings.TRUCK_SHOW_POI_ON_MAP.set(isChecked);\n"
+               "\t\t\titem.setDescription(poiFiltersHelper.getGeneralSelectedPoiFiltersName());\n")
+          edit("configmap/MapLayerMenuListener.java",
+               "\t\t\tboolean selected = pf.isShowingAnyGeneralPoi();\n",
+               "\t\t\tboolean selected = mapActivity.getApp().getSettings().TRUCK_SHOW_POI_ON_MAP.get();\n")
+          edit("configmap/ConfigureMapMenu.java",
+               "\t\t\tselected = poiFilters.isShowingAnyGeneralPoi();\n",
+               "\t\t\tselected = settings.TRUCK_SHOW_POI_ON_MAP.get();\n")
+          print("POI panel is now independent of the map layer")
+          POI_PY_EOF
     - name: Make the APK non-debuggable (faster Java code)
       working-directory: ./android
       run: |
