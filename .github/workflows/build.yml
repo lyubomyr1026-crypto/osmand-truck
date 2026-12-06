@@ -2183,7 +2183,7 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
-    - name: Truck tweaks - POI on map only while navigating (zoom 13+), saved POI radius, no traffic warnings, continue-route question, cancel route, simple route details screen
+    - name: Truck tweaks - POI on map only while navigating (zoom 13+), saved POI radius, no traffic warnings, continue-route question, cancel route, simple route details screen, only car/truck profiles
       working-directory: ./android
       run: |
           python3 - <<'POI_PY_EOF'
@@ -2372,6 +2372,14 @@ jobs:
                "\t\t});\n"
                "\t\tcardsContainer.addView(truckCancel);\n"
                "\t\televationDataSet = statisticCard.getElevationDataSet();\n")
+
+          # 8) Settings: profile list shows only Browse map, Car, Truck (and the user's own custom profiles)
+          edit("settings/fragments/MainSettingsFragment.java",
+               "\t\tallAppModes = new ArrayList<>(ApplicationMode.allPossibleValues());\n",
+               "\t\tallAppModes = new ArrayList<>(ApplicationMode.allPossibleValues());\n"
+               "\t\t// truck: no bicycle / pedestrian / boat / plane / ski / horse etc. in the list\n"
+               "\t\tallAppModes.removeIf(m -> m != ApplicationMode.DEFAULT && m != ApplicationMode.CAR\n"
+               "\t\t\t\t&& m != ApplicationMode.TRUCK && !m.isCustomProfile());\n")
 
           print("POI panel is now independent of the map layer")
           POI_PY_EOF
