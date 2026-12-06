@@ -2183,7 +2183,7 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
-    - name: POI icons on the map only while navigating and zoomed in; the side panel works independently of the map layer
+    - name: POI on the map only while navigating and zoomed in; panel independent of the map layer; saved POI radius (200 m); no traffic warnings by default
       working-directory: ./android
       run: |
           python3 - <<'POI_PY_EOF'
@@ -2206,6 +2206,8 @@ jobs:
                "\tpublic final OsmandPreference<Boolean> TURN_BY_TURN_DIRECTIONS = ",
                "\t// truck: POI icons on the map outside of navigation (off by default); the selected categories always work for the side panel\n"
                "\tpublic final OsmandPreference<Boolean> TRUCK_SHOW_POI_ON_MAP = new BooleanPreference(this, \"truck_show_poi_on_map\", false).makeProfile().cache();\n\n"
+               "\t// truck: search radius for POI along the route (saved between runs), default 200 m\n"
+               "\tpublic final CommonPreference<Integer> TRUCK_POI_SEARCH_RADIUS = new IntPreference(this, \"truck_poi_search_radius\", 200).makeGlobal().cache();\n\n"
                "\tpublic final OsmandPreference<Boolean> TURN_BY_TURN_DIRECTIONS = ")
 
           # 2) the POI layer on the map: only while navigating (or switched on by hand) and only when zoomed in
@@ -2248,6 +2250,22 @@ jobs:
           edit("configmap/ConfigureMapMenu.java",
                "\t\t\tselected = poiFilters.isShowingAnyGeneralPoi();\n",
                "\t\t\tselected = settings.TRUCK_SHOW_POI_ON_MAP.get();\n")
+          # 4) POI search radius along the route: saved between runs, default 200 m (it used to reset to 100 m)
+          edit("helpers/WaypointHelper.java",
+               "pf.searchAmenitiesOnThePath(locs, poiSearchDeviationRadius)",
+               "pf.searchAmenitiesOnThePath(locs, getSearchDeviationRadius(POI))")
+          edit("helpers/WaypointHelper.java",
+               "return type == POI ? poiSearchDeviationRadius : searchDeviationRadius;",
+               "return type == POI ? settings.TRUCK_POI_SEARCH_RADIUS.get() : searchDeviationRadius;")
+          edit("helpers/WaypointHelper.java",
+               "this.poiSearchDeviationRadius = radius;",
+               "settings.TRUCK_POI_SEARCH_RADIUS.set(radius);")
+
+          # 5) traffic warnings are off by default for the truck profile (it is derived from car, where they are on)
+          edit("settings/backend/OsmandSettings.java",
+               "\t\tSHOW_TRAFFIC_WARNINGS.setModeDefaultValue(ApplicationMode.CAR, true);\n",
+               "\t\tSHOW_TRAFFIC_WARNINGS.setModeDefaultValue(ApplicationMode.CAR, true);\n"
+               "\t\tSHOW_TRAFFIC_WARNINGS.setModeDefaultValue(ApplicationMode.TRUCK, false);\n")
           print("POI panel is now independent of the map layer")
           POI_PY_EOF
     - name: Make the APK non-debuggable (faster Java code)
