@@ -2183,7 +2183,7 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
-    - name: Truck tweaks - POI on map only while navigating (zoom 13+), saved POI radius, no traffic warnings, continue-route question, cancel route
+    - name: Truck tweaks - POI on map only while navigating (zoom 13+), saved POI radius, no traffic warnings, continue-route question, cancel route, simple route details screen
       working-directory: ./android
       run: |
           python3 - <<'POI_PY_EOF'
@@ -2334,6 +2334,44 @@ jobs:
                "\t\t}\n"
                "\t\tbuilder.show();\n"
                "\t}\n")
+
+          # 7) route details screen: no elevation chart / road type / surface / steepness; "Cancel route" button
+          edit("routepreparationmenu/RouteDetailsFragment.java",
+               "\t\t\tList<RouteStatistics> routeStatistics = calculateRouteStatistics(app, route, isNightMode());\n",
+               "\t\t\t// truck: no road type / surface / steepness cards (also saves the heavy calculation on long routes)\n"
+               "\t\t\tList<RouteStatistics> routeStatistics = new ArrayList<>();\n")
+          edit("routepreparationmenu/cards/RouteStatisticCard.java",
+               "\t\tbuildSlopeInfo();\n\t\tupdateButtons();\n",
+               "\t\tbuildSlopeInfo();\n\t\tupdateButtons();\n"
+               "\t\t// truck: no elevation chart (the numbers stay)\n"
+               "\t\tView truckChart = view.findViewById(R.id.chart);\n"
+               "\t\tif (truckChart != null && truckChart.getParent() instanceof View) {\n"
+               "\t\t\t((View) truckChart.getParent()).setVisibility(View.GONE);\n"
+               "\t\t}\n")
+          edit("routepreparationmenu/RouteDetailsFragment.java",
+               "\t\tcardsContainer.addView(statisticCard.build(mapActivity));\n"
+               "\t\tbuildRowDivider(cardsContainer, false);\n"
+               "\t\televationDataSet = statisticCard.getElevationDataSet();\n",
+               "\t\tcardsContainer.addView(statisticCard.build(mapActivity));\n"
+               "\t\tbuildRowDivider(cardsContainer, false);\n"
+               "\t\t// truck: \"Cancel route\" button\n"
+               "\t\tTextView truckCancel = new TextView(mapActivity);\n"
+               "\t\ttruckCancel.setText(R.string.truck_cancel_route);\n"
+               "\t\ttruckCancel.setGravity(Gravity.CENTER);\n"
+               "\t\ttruckCancel.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 18);\n"
+               "\t\ttruckCancel.setTextColor(android.graphics.Color.parseColor(\"#E53935\"));\n"
+               "\t\tAndroidUtils.setBackground(app, truckCancel, isNightMode(), R.drawable.btn_border_light, R.drawable.btn_border_dark);\n"
+               "\t\tint truckPad = AndroidUtils.dpToPx(app, 14);\n"
+               "\t\ttruckCancel.setPadding(truckPad, truckPad, truckPad, truckPad);\n"
+               "\t\tLinearLayout.LayoutParams truckLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);\n"
+               "\t\ttruckLp.setMargins(truckPad, truckPad, truckPad, truckPad);\n"
+               "\t\ttruckCancel.setLayoutParams(truckLp);\n"
+               "\t\ttruckCancel.setOnClickListener(v -> {\n"
+               "\t\t\tmapActivity.getMapActions().stopNavigationWithoutConfirm();\n"
+               "\t\t\tdismiss();\n"
+               "\t\t});\n"
+               "\t\tcardsContainer.addView(truckCancel);\n"
+               "\t\televationDataSet = statisticCard.getElevationDataSet();\n")
 
           print("POI panel is now independent of the map layer")
           POI_PY_EOF
