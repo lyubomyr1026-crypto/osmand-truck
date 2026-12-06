@@ -2183,7 +2183,7 @@ jobs:
     - name: Patch memory requirements
       working-directory: ./android
       run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
-    - name: POI on the map only while navigating and zoomed in; panel independent of the map layer; saved POI radius (200 m); no traffic warnings by default
+    - name: Truck tweaks - POI on map only while navigating (zoom 13+), saved POI radius, no traffic warnings, continue-route question, cancel route
       working-directory: ./android
       run: |
           python3 - <<'POI_PY_EOF'
@@ -2215,7 +2215,7 @@ jobs:
                "\tprivate static final int START_ZOOM_ROUTE_TRACK = 11;\n",
                "\tprivate static final int START_ZOOM_ROUTE_TRACK = 11;\n"
                "\t// truck: POI icons are drawn on the map from this zoom level only (zoomed out = nothing)\n"
-               "\tprivate static final int TRUCK_POI_MIN_ZOOM = 12;\n")
+               "\tprivate static final int TRUCK_POI_MIN_ZOOM = 13;\n")
           edit("views/layers/POIMapLayer.java",
                "\tprivate boolean shouldDraw(int zoom) {\n"
                "\t\tif (!filters.isEmpty() && zoom >= START_ZOOM || customObjectsDelegate != null) {\n",
@@ -2266,6 +2266,75 @@ jobs:
                "\t\tSHOW_TRAFFIC_WARNINGS.setModeDefaultValue(ApplicationMode.CAR, true);\n",
                "\t\tSHOW_TRAFFIC_WARNINGS.setModeDefaultValue(ApplicationMode.CAR, true);\n"
                "\t\tSHOW_TRAFFIC_WARNINGS.setModeDefaultValue(ApplicationMode.TRUCK, false);\n")
+          # 6) at start: ask whether to continue the previous route; Back dialog gets a "Cancel route" button
+          def edit_abs(path, old, new):
+              s = open(path, encoding="utf-8").read()
+              if s.count(old) != 1:
+                  sys.exit("ERROR: anchor not found exactly once in %s: %r" % (path, old[:70]))
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
+              print("patched", path)
+
+          edit_abs("OsmAnd/res/values/truck_strings.xml", "</resources>",
+                   "    <string name=\"truck_resume_route_question\">Continue the previous route?</string>\n"
+                   "    <string name=\"truck_resume_route_yes\">Continue</string>\n"
+                   "    <string name=\"truck_cancel_route\">Cancel route</string>\n</resources>")
+          edit_abs("OsmAnd/res/values-uk/truck_strings.xml", "</resources>",
+                   "    <string name=\"truck_resume_route_question\">Продовжити попередній маршрут?</string>\n"
+                   "    <string name=\"truck_resume_route_yes\">Продовжити</string>\n"
+                   "    <string name=\"truck_cancel_route\">Скасувати маршрут</string>\n</resources>")
+
+          edit("helpers/RestoreNavigationHelper.java",
+               "\t\t\tLOG.info(\"Try to restore route - proceed\");\n\t\t\trestoreRoutingMode();\n",
+               "\t\t\tLOG.info(\"Try to restore route - proceed\");\n"
+               "\t\t\tif (mapActivity != null && !mapActivity.isFinishing()\n"
+               "\t\t\t\t\t&& (targetPointsHelper.getPointToNavigate() != null || settings.FOLLOW_THE_GPX_ROUTE.get() != null)) {\n"
+               "\t\t\t\taskToContinueRoute();\n"
+               "\t\t\t} else {\n"
+               "\t\t\t\trestoreRoutingMode();\n"
+               "\t\t\t}\n")
+          edit("helpers/RestoreNavigationHelper.java",
+               "\tpublic void restoreRoutingMode() {\n",
+               "\tprivate static boolean truckAskingToContinue;\n\n"
+               "\t// truck: ask whether to continue the previous route instead of restoring it silently\n"
+               "\tprivate void askToContinueRoute() {\n"
+               "\t\tif (truckAskingToContinue) {\n"
+               "\t\t\treturn;\n"
+               "\t\t}\n"
+               "\t\ttruckAskingToContinue = true;\n"
+               "\t\tnew androidx.appcompat.app.AlertDialog.Builder(mapActivity)\n"
+               "\t\t\t\t.setMessage(net.osmand.plus.R.string.truck_resume_route_question)\n"
+               "\t\t\t\t.setCancelable(false)\n"
+               "\t\t\t\t.setPositiveButton(net.osmand.plus.R.string.truck_resume_route_yes, (dialog, which) -> {\n"
+               "\t\t\t\t\ttruckAskingToContinue = false;\n"
+               "\t\t\t\t\trestoreRoutingMode();\n"
+               "\t\t\t\t})\n"
+               "\t\t\t\t.setNegativeButton(net.osmand.plus.R.string.truck_cancel_route, (dialog, which) -> {\n"
+               "\t\t\t\t\ttruckAskingToContinue = false;\n"
+               "\t\t\t\t\tapp.stopNavigation();\n"
+               "\t\t\t\t})\n"
+               "\t\t\t\t.show();\n"
+               "\t}\n\n"
+               "\tpublic void restoreRoutingMode() {\n")
+          edit("activities/MapActivity.java",
+               "\tprivate void showExitConfirmation() {\n"
+               "\t\tnew androidx.appcompat.app.AlertDialog.Builder(this)\n"
+               "\t\t\t\t.setMessage(R.string.truck_exit_question)\n"
+               "\t\t\t\t.setPositiveButton(R.string.shared_string_yes, (dialog, which) -> exitApplication())\n"
+               "\t\t\t\t.setNegativeButton(R.string.shared_string_no, null)\n"
+               "\t\t\t\t.show();\n"
+               "\t}\n",
+               "\tprivate void showExitConfirmation() {\n"
+               "\t\tandroidx.appcompat.app.AlertDialog.Builder builder = new androidx.appcompat.app.AlertDialog.Builder(this)\n"
+               "\t\t\t\t.setMessage(R.string.truck_exit_question)\n"
+               "\t\t\t\t.setPositiveButton(R.string.shared_string_yes, (dialog, which) -> exitApplication())\n"
+               "\t\t\t\t.setNegativeButton(R.string.shared_string_no, null);\n"
+               "\t\tif (app.getRoutingHelper().isRouteCalculated() || app.getRoutingHelper().isRouteBeingCalculated()\n"
+               "\t\t\t\t|| app.getSettings().FOLLOW_THE_ROUTE.get()) {\n"
+               "\t\t\tbuilder.setNeutralButton(R.string.truck_cancel_route, (dialog, which) -> app.stopNavigation());\n"
+               "\t\t}\n"
+               "\t\tbuilder.show();\n"
+               "\t}\n")
+
           print("POI panel is now independent of the map layer")
           POI_PY_EOF
     - name: Make the APK non-debuggable (faster Java code)
