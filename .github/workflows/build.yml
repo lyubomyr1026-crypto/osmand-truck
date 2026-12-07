@@ -2383,7 +2383,7 @@ jobs:
 
           print("POI panel is now independent of the map layer")
           POI_PY_EOF
-    - name: Truck map style - only fuel, supermarkets, parking, tolls and borders as icons; fewer roads when zoomed out
+    - name: Truck map style - few icons, fewer roads and no forest fills when zoomed out
       continue-on-error: true
       run: |
           set -e
@@ -2485,6 +2485,26 @@ jobs:
               if key in CHANGES:
                   c.set("minzoom", CHANGES[key]); done += 1
           print("main road rules changed:", done, "(expected 3)")
+          # big area fills (forests, parks, nature reserves) are the heaviest to draw: only from zoom 11
+          FILLS = {("landuse", "forest"), ("natural", "wood"), ("leisure", "nature_reserve"),
+                   ("boundary", "national_park"), ("boundary", "protected_area")}
+          poly = tree.getroot().find("polygon")
+          changed = [0]
+          def walk_poly(e, tag, val):
+              for c in e:
+                  if not isinstance(c.tag, str) or c.tag not in ("case", "switch", "group"):
+                      continue
+                  if "tag" in c.attrib:
+                      t, v = c.get("tag"), c.get("value")
+                  else:
+                      t, v = tag, c.get("value", val)
+                  has_rules = any(isinstance(k.tag, str) and k.tag in ("case", "switch", "group") for k in c)
+                  if c.tag == "case" and not has_rules and (t, v) in FILLS:
+                      c.set("minzoom", "11"); changed[0] += 1
+                  walk_poly(c, t, v)
+          if poly is not None:
+              walk_poly(poly, None, None)
+          print("forest/park fill rules moved to zoom 11:", changed[0])
           tree.write(path, encoding="utf-8", xml_declaration=True)
           print("roads style done:", path)
           ROADS_EOF
