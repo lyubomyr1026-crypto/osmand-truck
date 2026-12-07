@@ -2383,7 +2383,7 @@ jobs:
 
           print("POI panel is now independent of the map layer")
           POI_PY_EOF
-    - name: Truck map style - only fuel, supermarkets, parking, tolls and borders as map icons
+    - name: Truck map style - only fuel, supermarkets, parking, tolls and borders as icons; fewer roads when zoomed out
       continue-on-error: true
       run: |
           set -e
@@ -2446,7 +2446,50 @@ jobs:
           tree.write(path, encoding="utf-8", xml_declaration=True)
           print("style pruned:", path)
           PRUNE_EOF
+          cat > /tmp/roads_style.py <<'ROADS_EOF'
+          # Truck map style: fewer roads when zoomed out (closer to Sygic): minor roads appear later
+          import re, sys
+          from lxml import etree
+
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+
+          # minor road classes appear later (old value -> new value)
+          CONSTS = {"tertiaryMinZoom": ("11", "12"), "unclassifiedMinZoom": ("12", "13"), "serviceMinZoom": ("13", "14"),
+                    "roadMinZoom": ("14", "15"), "trackMinZoom": ("12", "14"), "pathMinZoom": ("12", "15"),
+                    "footwayMinZoom": ("12", "15"), "cyclewayMinZoom": ("13", "15")}
+          for name, (old, new) in CONSTS.items():
+              pat = '<renderingConstant name="%s" value="%s"/>' % (name, old)
+              if text.count(pat) != 1:
+                  print("WARNING: constant not found as expected, left unchanged:", name)
+                  continue
+              text = text.replace(pat, '<renderingConstant name="%s" value="%s"/>' % (name, new))
+          open(path, "w", encoding="utf-8").write(text)
+
+          # main roads: trunk from zoom 7, primary from 8, secondary from 10 (they used to start at 6 / 6 / 9)
+          tree = etree.parse(path)
+          line = tree.getroot().find("line")
+          CHANGES = {("trunk", ("6",)): "7", ("primary", ("6", "6")): "8", ("secondary", ("9", "6")): "10"}
+          done = 0
+          for c in line.iter("case"):
+              if c.get("tag") != "highway" or c.get("value") not in ("trunk", "primary", "secondary"):
+                  continue
+              if c.get("minzoom") is not None or any(isinstance(k.tag, str) and k.tag in ("case", "switch", "group") for k in c):
+                  continue
+              chain, p = [], c.getparent()
+              while p is not None and p is not line:
+                  if p.get("minzoom"):
+                      chain.append(p.get("minzoom"))
+                  p = p.getparent()
+              key = (c.get("value"), tuple(chain))
+              if key in CHANGES:
+                  c.set("minzoom", CHANGES[key]); done += 1
+          print("main road rules changed:", done, "(expected 3)")
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("roads style done:", path)
+          ROADS_EOF
           python3 /tmp/prune_style.py resources/rendering_styles/default.render.xml
+          python3 /tmp/roads_style.py resources/rendering_styles/default.render.xml
     - name: Make the APK non-debuggable (faster Java code)
       working-directory: ./android
       run: |
