@@ -2383,6 +2383,70 @@ jobs:
 
           print("POI panel is now independent of the map layer")
           POI_PY_EOF
+    - name: Truck map style - only fuel, supermarkets, parking, tolls and borders as map icons
+      continue-on-error: true
+      run: |
+          set -e
+          python3 -c "import lxml" 2>/dev/null || sudo apt-get install -y -qq python3-lxml
+          test -f resources/rendering_styles/default.render.xml
+          cat > /tmp/prune_style.py <<'PRUNE_EOF'
+          # Truck map style: draw only fuel, supermarkets, parking/rest areas, toll booths and border crossings
+          # as point icons (and their labels). Everything else (museums, cafes, crossings, traffic lights, ...) is removed.
+          import sys
+          from lxml import etree
+
+          path = sys.argv[1]
+          KEEP = {("amenity", "fuel"), ("amenity", "parking"), ("amenity", "parking_entrance"),
+                  ("shop", "supermarket"), ("shop", "convenience"), ("shop", "grocery"),
+                  ("highway", "rest_area"), ("highway", "services"), ("highway", "toll_gantry"), ("highway", "speed_camera"),
+                  ("barrier", "toll_booth"), ("barrier", "border_control")}
+          # whole tags that are removed for map icons (the ones in KEEP survive)
+          POINT_TAGS = {"amenity", "shop", "tourism", "leisure", "sport", "office", "craft", "club", "historic", "man_made",
+                        "emergency", "healthcare", "playground", "attraction", "entrance", "public_transport",
+                        "traffic_calming", "geocache", "barrier"}
+          # only these values of highway are removed (street names and road rules must stay)
+          HIGHWAY_DROP = {"traffic_signals", "crossing", "bus_stop", "street_lamp", "stop", "give_way", "elevator"}
+          # labels (names next to icons): never touch street names (highway) or barriers
+          TEXT_TAGS = POINT_TAGS - {"barrier"}
+          RULE = ("case", "switch", "group")
+
+          def drop(tag, val, tags, hw):
+              if (tag, val) in KEEP:
+                  return False
+              if tag == "highway":
+                  return hw and val in HIGHWAY_DROP
+              return tag in tags
+
+          def prune(e, tag, val, tags, hw, stats):
+              for c in list(e):
+                  if not isinstance(c.tag, str) or c.tag not in RULE:
+                      continue
+                  if "tag" in c.attrib:
+                      t, v = c.get("tag"), c.get("value")
+                  else:
+                      t, v = tag, c.get("value", val)
+                  has_rules = any(isinstance(k.tag, str) and k.tag in RULE for k in c)
+                  if c.tag == "case" and not has_rules:
+                      if t is not None and drop(t, v, tags, hw):
+                          e.remove(c); stats[0] += 1
+                      continue
+                  prune(c, t, v, tags, hw, stats)
+                  if not any(isinstance(k.tag, str) and k.tag in RULE for k in c) and has_rules:
+                      e.remove(c); stats[1] += 1   # switch that became empty
+
+          tree = etree.parse(path)
+          root = tree.getroot()
+          for section, tags, hw in (("point", POINT_TAGS, True), ("text", TEXT_TAGS, False)):
+              el = root.find(section)
+              if el is None:
+                  sys.exit("ERROR: <%s> section not found" % section)
+              stats = [0, 0]
+              prune(el, None, None, tags, hw, stats)
+              print("%s: removed %d rules and %d empty groups" % (section, stats[0], stats[1]))
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("style pruned:", path)
+          PRUNE_EOF
+          python3 /tmp/prune_style.py resources/rendering_styles/default.render.xml
     - name: Make the APK non-debuggable (faster Java code)
       working-directory: ./android
       run: |
