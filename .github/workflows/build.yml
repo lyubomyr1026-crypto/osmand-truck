@@ -24,16 +24,19 @@ jobs:
       uses: actions/checkout@v7
       with:
         repository: osmandapp/OsmAnd-resources
+        ref: 6a351adc727c412d08682128a378bdfbd4fcbb88
         path: resources
     - name: checkout OsmAnd-core
       uses: actions/checkout@v7
       with:
         repository: osmandapp/OsmAnd-core
+        ref: 64a93ad7f00b72ad5db98914aebf51c303fd8c11
         path: core
     - name: checkout OsmAnd-core-legacy
       uses: actions/checkout@v7
       with:
         repository: osmandapp/OsmAnd-core-legacy
+        ref: 80d37c03fe761a28f7ef8b35d51998ae0945b900
         path: core-legacy
     - name: checkout OsmAnd-build
       uses: actions/checkout@v7
@@ -44,11 +47,13 @@ jobs:
       uses: actions/checkout@v7
       with:
         repository: osmandapp/OsmAnd-tools
+        ref: 32eb85dce5185debe1c46f16b42861d642d95f99
         path: tools
     - name: checkout OsmAnd-misc
       uses: actions/checkout@v7
       with:
         repository: osmandapp/OsmAnd-misc
+        ref: 3fa7f2334740b3de68cd604725ebd02dc114d205
         path: misc
 
     - name: set up JDK
