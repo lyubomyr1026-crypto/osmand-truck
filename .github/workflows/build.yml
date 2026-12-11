@@ -2177,6 +2177,250 @@ jobs:
         path: ~/ovt
         key: ovt-v2-${{ github.run_id }}
 
+    - name: Truck restriction signs on the map (height, width, weight)
+      working-directory: ./android
+      run: |
+          set -e
+          cat > OsmAnd/src/net/osmand/plus/views/layers/TruckRestrictionsLayer.java <<'TRL_EOF'
+          package net.osmand.plus.views.layers;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.PointF;
+
+          import androidx.annotation.NonNull;
+
+          import net.osmand.ResultMatcher;
+          import net.osmand.binary.BinaryMapIndexReader;
+          import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteRegion;
+          import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteSubregion;
+          import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteTypeRule;
+          import net.osmand.binary.RouteDataObject;
+          import net.osmand.data.QuadRect;
+          import net.osmand.data.RotatedTileBox;
+          import net.osmand.plus.utils.NativeUtilities;
+          import net.osmand.plus.views.layers.base.OsmandMapLayer;
+          import net.osmand.util.MapUtils;
+
+          import java.io.RandomAccessFile;
+          import java.util.ArrayList;
+          import java.util.HashSet;
+          import java.util.List;
+          import java.util.Set;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+
+          /** Truck: height / width / weight restriction signs read from the routing data of the downloaded maps. */
+          public class TruckRestrictionsLayer extends OsmandMapLayer {
+
+          	private static final int MIN_ZOOM = 13;
+          	private static final int MAX_SIGNS = 80;
+          	private static final Pattern NUMBER = Pattern.compile("^\\s*(\\d+(?:[.,]\\d+)?)\\s*(m|t)?\\s*$");
+          	private static final Pattern FEET = Pattern.compile("^\\s*(\\d+)'\\s*(?:(\\d+)\")?\\s*$");
+
+          	private static class Sign {
+          		double lat;
+          		double lon;
+          		String text;
+          		boolean blocking;
+          	}
+
+          	private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+          	private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
+          	private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+          	private volatile List<Sign> signs = new ArrayList<>();
+          	private volatile QuadRect loaded;
+          	private volatile boolean loading;
+          	private long lastLoad;
+
+          	public TruckRestrictionsLayer(@NonNull Context ctx) {
+          		super(ctx);
+          		ring.setStyle(Paint.Style.STROKE);
+          		ring.setColor(Color.rgb(214, 0, 28));
+          		label.setColor(Color.BLACK);
+          		label.setTextAlign(Paint.Align.CENTER);
+          		label.setFakeBoldText(true);
+          	}
+
+          	@Override
+          	public boolean drawInScreenPixels() {
+          		return true;
+          	}
+
+          	@Override
+          	public void onDraw(Canvas canvas, RotatedTileBox tileBox, DrawSettings settings) {
+          		if (tileBox.getZoom() < MIN_ZOOM || getApplication().getSettings().getApplicationMode()
+          				.getRouteTypeProfile() != RouteTypeRule.PROFILE_TRUCK) {
+          			return;
+          		}
+          		requestData(tileBox.getLatLonBounds());
+          		float r = 15 * tileBox.getDensity();
+          		ring.setStrokeWidth(r / 4);
+          		label.setTextSize(r * 0.72f);
+          		for (Sign s : signs) {
+          			PointF p = NativeUtilities.getPixelFromLatLon(getMapRenderer(), tileBox, s.lat, s.lon);
+          			if (p.x < -r || p.y < -r || p.x > canvas.getWidth() + r || p.y > canvas.getHeight() + r) {
+          				continue;
+          			}
+          			// yellow = smaller than the truck (4 m, 2.5 m, 40 t)
+          			fill.setColor(s.blocking ? Color.YELLOW : Color.WHITE);
+          			canvas.drawCircle(p.x, p.y, r, fill);
+          			canvas.drawCircle(p.x, p.y, r - r / 8, ring);
+          			canvas.drawText(s.text, p.x, p.y + r / 4, label);
+          		}
+          	}
+
+          	private void requestData(@NonNull QuadRect view) {
+          		long now = System.currentTimeMillis();
+          		QuadRect area = loaded;
+          		boolean covered = area != null && view.left >= area.left && view.right <= area.right
+          				&& view.top <= area.top && view.bottom >= area.bottom;
+          		if (covered || loading || now - lastLoad < 2000) {
+          			return;
+          		}
+          		loading = true;
+          		lastLoad = now;
+          		double dx = (view.right - view.left) / 2;
+          		double dy = (view.top - view.bottom) / 2;
+          		QuadRect wanted = new QuadRect(view.left - dx, view.top + dy, view.right + dx, view.bottom - dy);
+          		new Thread(() -> {
+          			try {
+          				signs = load(wanted);
+          				loaded = wanted;
+          				getApplication().getOsmandMap().refreshMap();
+          			} catch (Throwable e) {
+          				android.util.Log.w("TruckRestrictions", e);
+          			} finally {
+          				loading = false;
+          			}
+          		}, "truck-restrictions").start();
+          	}
+
+          	@NonNull
+          	private List<Sign> load(@NonNull QuadRect area) throws Exception {
+          		List<Sign> result = new ArrayList<>();
+          		Set<String> used = new HashSet<>();
+          		int left = MapUtils.get31TileNumberX(area.left);
+          		int right = MapUtils.get31TileNumberX(area.right);
+          		int top = MapUtils.get31TileNumberY(area.top);
+          		int bottom = MapUtils.get31TileNumberY(area.bottom);
+          		for (BinaryMapIndexReader shared : getApplication().getResourceManager().getRoutingMapFiles()) {
+          			// own file handle: the shared reader is not safe to use from another thread
+          			try (RandomAccessFile raf = new RandomAccessFile(shared.getFile(), "r")) {
+          				BinaryMapIndexReader reader = new BinaryMapIndexReader(raf, shared);
+          				for (RouteRegion region : reader.getRoutingIndexes()) {
+          					List<RouteSubregion> parts = reader.searchRouteIndexTree(
+          							BinaryMapIndexReader.buildSearchRouteRequest(left, right, top, bottom, null),
+          							region.getSubregions());
+          					if (parts.isEmpty()) {
+          						continue;
+          					}
+          					reader.loadRouteIndexData(parts, new ResultMatcher<RouteDataObject>() {
+          						@Override
+          						public boolean publish(RouteDataObject road) {
+          							collect(road, left, right, top, bottom, used, result);
+          							return false;
+          						}
+
+          						@Override
+          						public boolean isCancelled() {
+          							return result.size() >= MAX_SIGNS;
+          						}
+          					});
+          				}
+          			}
+          		}
+          		return result;
+          	}
+
+          	private void collect(RouteDataObject road, int left, int right, int top, int bottom,
+          	                     Set<String> used, List<Sign> result) {
+          		int count = road.getPointsLength();
+          		if (road.types != null) {
+          			// sign on the first point of the road (from the middle) that is inside the area
+          			for (int k = 0; k < count; k++) {
+          				int i = (count / 2 + k) % count;
+          				if (inside(road, i, left, right, top, bottom)) {
+          					for (int type : road.types) {
+          						add(road, i, road.region.quickGetEncodingRule(type), used, result);
+          					}
+          					break;
+          				}
+          			}
+          		}
+          		for (int i = 0; i < count; i++) {
+          			int[] types = road.getPointTypes(i);
+          			if (types != null && inside(road, i, left, right, top, bottom)) {
+          				for (int type : types) {
+          					add(road, i, road.region.quickGetEncodingRule(type), used, result);
+          				}
+          			}
+          		}
+          	}
+
+          	private static boolean inside(RouteDataObject road, int i, int left, int right, int top, int bottom) {
+          		int x = road.getPoint31XTile(i);
+          		int y = road.getPoint31YTile(i);
+          		return x >= left && x <= right && y >= top && y <= bottom;
+          	}
+
+          	private void add(RouteDataObject road, int i, RouteTypeRule rule, Set<String> used, List<Sign> result) {
+          		if (rule == null || rule.getTag() == null || result.size() >= MAX_SIGNS) {
+          			return;
+          		}
+          		String tag = rule.getTag();
+          		boolean height = tag.equals("maxheight") || tag.equals("maxheight:physical");
+          		boolean width = tag.equals("maxwidth") || tag.equals("maxwidth:physical");
+          		boolean weight = tag.equals("maxweight") || tag.equals("maxweight:hgv")
+          				|| tag.equals("maxweightrating") || tag.equals("maxweightrating:hgv");
+          		if (!height && !width && !weight) {
+          			return;
+          		}
+          		double value = parse(rule.getValue());
+          		if (value <= 0 || (height && value > 4.5) || (width && value > 3.0) || (weight && value > 40)) {
+          			return;
+          		}
+          		String number = value == Math.rint(value) ? String.valueOf((int) value)
+          				: String.valueOf(Math.round(value * 10) / 10.0);
+          		Sign sign = new Sign();
+          		sign.lat = MapUtils.get31LatitudeY(road.getPoint31YTile(i));
+          		sign.lon = MapUtils.get31LongitudeX(road.getPoint31XTile(i));
+          		sign.text = height ? "\u2195" + number : width ? "\u2194" + number : number + "t";
+          		sign.blocking = value < (height ? 4.0 : width ? 2.5 : 40.0);
+          		// one sign of a kind per ~200 m
+          		if (used.add(sign.text + ":" + Math.round(sign.lat * 500) + ":" + Math.round(sign.lon * 300))) {
+          			result.add(sign);
+          		}
+          	}
+
+          	private static double parse(String value) {
+          		if (value == null) {
+          			return -1;
+          		}
+          		Matcher m = NUMBER.matcher(value);
+          		if (m.matches()) {
+          			return Double.parseDouble(m.group(1).replace(',', '.'));
+          		}
+          		m = FEET.matcher(value);
+          		if (m.matches()) {
+          			String inches = m.group(2);
+          			return Integer.parseInt(m.group(1)) * 0.3048 + (inches == null ? 0 : Integer.parseInt(inches) * 0.0254);
+          		}
+          		return -1;
+          	}
+          }
+          TRL_EOF
+          python3 - <<'REG_EOF'
+          p = 'OsmAnd/src/net/osmand/plus/views/MapLayers.java'
+          s = open(p, encoding='utf-8').read()
+          a = 'mapView.addLayer(poiMapLayer, 3);'
+          assert s.count(a) == 1, 'anchor not found in MapLayers.java'
+          s = s.replace(a, a + '\n\t\tmapView.addLayer(new net.osmand.plus.views.layers.TruckRestrictionsLayer(app), 3.5f);')
+          open(p, 'w', encoding='utf-8').write(s)
+          REG_EOF
     - name: Grant execute permission for gradlew
       working-directory: ./android
       run: chmod +x gradlew
