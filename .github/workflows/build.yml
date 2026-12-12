@@ -2549,6 +2549,12 @@ jobs:
           tree.write(path, encoding="utf-8", xml_declaration=True)
           CLEAN_EOF
           python3 /tmp/clean_style.py resources/rendering_styles/default.render.xml
+    - name: Use our map style in the 3D renderer (not the one preloaded in the core)
+      working-directory: ./android
+      run: |
+          f=OsmAnd/src/net/osmand/core/android/MapRendererContext.java
+          sed -i 's/IGNORE_CORE_PRELOADED_STYLES = false;/IGNORE_CORE_PRELOADED_STYLES = true;/' "$f"
+          grep -q 'IGNORE_CORE_PRELOADED_STYLES = true;' "$f"
     - name: Truck restriction signs on the map (height, width, weight)
       working-directory: ./android
       run: |
