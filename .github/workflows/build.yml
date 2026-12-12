@@ -2711,11 +2711,27 @@ jobs:
               graph.allTasks.findAll { it.name.startsWith('lintVital') }.each { it.enabled = false }
           }
           GRADLE_EOF
+    - name: Make git downloads more reliable (fixes "RPC failed ... HTTP/2" errors)
+      run: |
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 1048576000
+          git config --global http.lowSpeedLimit 0
+          git config --global http.lowSpeedTime 999999
     - name: Build with Gradle (3D version, OpenGL)
       working-directory: ./android
       run: |
           set -o pipefail
-          ./gradlew assembleAndroidFullOpenglFatDebug -x :OsmAnd-java:test 2>&1 | tee /tmp/gradle.log
+          for attempt in 1 2 3; do
+            if ./gradlew assembleAndroidFullOpenglFatDebug -x :OsmAnd-java:test 2>&1 | tee /tmp/gradle.log; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ] && grep -q "RPC failed\|early EOF\|unexpected disconnect\|Connection reset\|Could not resolve\|timed out" /tmp/gradle.log; then
+              echo "Network error while downloading, retry $attempt of 2 in 30 s"
+              sleep 30
+            else
+              exit 1
+            fi
+          done
     - name: Show build error in the run summary
       if: failure()
       continue-on-error: true
