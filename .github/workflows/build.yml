@@ -2567,9 +2567,37 @@ jobs:
     - name: Use our map style in the 3D renderer (not the one preloaded in the core)
       working-directory: ./android
       run: |
-          f=OsmAnd/src/net/osmand/core/android/MapRendererContext.java
-          sed -i 's/IGNORE_CORE_PRELOADED_STYLES = false;/IGNORE_CORE_PRELOADED_STYLES = true;/' "$f"
-          grep -q 'IGNORE_CORE_PRELOADED_STYLES = true;' "$f"
+          python3 - <<'STYLE_EOF'
+          p = "OsmAnd/src/net/osmand/core/android/MapRendererContext.java"
+          s = open(p, encoding="utf-8").read()
+          a = "\t\tint tryCount = 0;\n"
+          assert s.count(a) == 1
+          code = """\t\tif (rendName.equals("default")) {
+          \t\t\ttry (java.io.InputStream in = app.getRendererRegistry().getInputStream("default")) {
+          \t\t\t\tString xml = new java.util.Scanner(in, "UTF-8").useDelimiter("\\\\A").next();
+          \t\t\t\ttruckStyleInfo = xml.contains("low_emission_zone") ? "apk file NOT changed" : "apk file ok";
+          \t\t\t} catch (Exception e) {
+          \t\t\t\ttruckStyleInfo = "apk file unreadable";
+          \t\t\t}
+          \t\t\tif (mapStylesCollection.getStyleByName("truck") == null) {
+          \t\t\t\tloadStyleFromStream("truck", app.getRendererRegistry().getInputStream("default"));
+          \t\t\t}
+          \t\t\tif (mapStylesCollection.getResolvedStyleByName("truck") != null) {
+          \t\t\t\trendName = "truck";
+          \t\t\t\ttruckStyleInfo += ", loaded";
+          \t\t\t} else {
+          \t\t\t\ttruckStyleInfo += ", load failed";
+          \t\t\t}
+          \t\t} else {
+          \t\t\ttruckStyleInfo = "other style: " + rendName;
+          \t\t}
+          """
+          s = s.replace(a, code + a)
+          f = "\tpublic static boolean IGNORE_CORE_PRELOADED_STYLES"
+          assert s.count(f) == 1
+          s = s.replace(f, '\tpublic static volatile String truckStyleInfo = "3D renderer not used";\n' + f)
+          open(p, "w", encoding="utf-8").write(s)
+          STYLE_EOF
     - name: Truck restriction signs on the map (height, width, weight)
       working-directory: ./android
       run: |
@@ -2753,6 +2781,8 @@ jobs:
           	private void load(QuadRect q) {
           		loading = true;
           		new Thread(() -> {
+          			long started = System.currentTimeMillis();
+          			int files = 0;
           			Map<String, Sign> found = new HashMap<>();
           			Map<Long, Line> foundLines = new HashMap<>();
           			try {
@@ -2781,6 +2811,7 @@ jobs:
           					if (!covers) {
           						continue;
           					}
+          					files++;
           					try (RandomAccessFile raf = new RandomAccessFile(shared.getFile(), "r")) {
           						BinaryMapIndexReader reader = new BinaryMapIndexReader(raf, shared);
           						for (RouteRegion region : reader.getRoutingIndexes()) {
@@ -2799,6 +2830,7 @@ jobs:
           				signs = new ArrayList<>(found.values());
           				lines = new ArrayList<>(foundLines.values());
           				area = q;
+          				info = "signs: " + files + " maps, " + (System.currentTimeMillis() - started) / 100 / 10.0 + " s";
           				loading = false;
           				getApplication().getOsmandMap().refreshMap();
           			}
@@ -2820,9 +2852,14 @@ jobs:
           		}
           	}
 
+          	public static volatile String info = "signs: not loaded yet";
+
           	private void add(RouteDataObject o, int type, int i, QuadRect q, Map<String, Sign> found) {
           		RouteTypeRule rule = o.region.quickGetEncodingRule(type);
           		String tag = rule.getTag(), value = rule.getValue();
+          		if (tag == null || !tag.startsWith("max")) {
+          			return;
+          		}
           		if (tag == null || value == null || !value.matches("\\d+(\\.\\d+)?( ?[mt])?")) {
           			return;
           		}
@@ -2925,8 +2962,11 @@ jobs:
           				.getRouteTypeProfile() != RouteTypeRule.PROFILE_TRUCK) {
           			return;
           		}
+          		float d0 = box.getDensity();
+          		drawStatus(canvas, box, net.osmand.core.android.MapRendererContext.truckStyleInfo, -44 * d0);
+          		drawStatus(canvas, box, TruckRestrictionLayer.info, -22 * d0);
           		if (KEY.isEmpty()) {
-          			drawStatus(canvas, box, "Traffic: no TOMTOM_KEY in this build");
+          			drawStatus(canvas, box, "Traffic: no TOMTOM_KEY in this build", 0);
           			return;
           		}
           		QuadRect b = box.getLatLonBounds();
@@ -2956,11 +2996,11 @@ jobs:
           				}
           			}
           		}
-          		drawStatus(canvas, box, problem == null ? "Traffic © TomTom" : problem);
+          		drawStatus(canvas, box, problem == null ? "Traffic © TomTom" : problem, 0);
           	}
 
-          	private void drawStatus(Canvas canvas, RotatedTileBox box, String text) {
-          		float d = box.getDensity(), y = box.getPixHeight() * 0.7f;
+          	private void drawStatus(Canvas canvas, RotatedTileBox box, String text, float shift) {
+          		float d = box.getDensity(), y = box.getPixHeight() * 0.48f + shift;
           		textPaint.setTextSize(12 * d);
           		textPaint.setColor(0xE0FFFFFF);
           		canvas.drawRect(4 * d, y - 14 * d, 12 * d + textPaint.measureText(text), y + 5 * d, textPaint);
