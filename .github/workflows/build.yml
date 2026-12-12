@@ -2816,6 +2816,186 @@ jobs:
           assert s.count(a) == 1
           open(p, "w").write(s.replace(a, a + "\n\t\tmapView.addLayer(new net.osmand.plus.views.layers.TruckRestrictionLayer(app), 3.5f);"))
           REG_EOF
+    - name: Live traffic layer (TomTom)
+      working-directory: ./android
+      env:
+        TOMTOM_KEY: ${{ secrets.TOMTOM_KEY }}
+      run: |
+          cat > /tmp/TruckTrafficLayer.java <<'TTL_EOF'
+          package net.osmand.plus.views.layers;
+
+          import android.content.Context;
+          import android.graphics.*;
+
+          import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteTypeRule;
+          import net.osmand.data.QuadRect;
+          import net.osmand.data.RotatedTileBox;
+          import net.osmand.plus.utils.NativeUtilities;
+          import net.osmand.plus.views.layers.base.OsmandMapLayer;
+          import net.osmand.util.MapUtils;
+
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.*;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          /** Live traffic (TomTom raster flow tiles) drawn over the map. */
+          public class TruckTrafficLayer extends OsmandMapLayer {
+          	private static final String KEY = "@TOMTOM_KEY@";
+          	private static final long TTL_MS = 5 * 60 * 1000;
+          	private static final long RETRY_MS = 60 * 1000;
+          	private static final int MESH = 8;
+
+          	private static class Tile {
+          		volatile Bitmap bitmap;
+          		volatile long nextLoad;
+          		volatile boolean loading;
+          	}
+
+          	private final Map<String, Tile> cache = new LinkedHashMap<String, Tile>(64, 0.75f, true) {
+          		@Override
+          		protected boolean removeEldestEntry(Map.Entry<String, Tile> eldest) {
+          			return size() > 60;
+          		}
+          	};
+          	private final ExecutorService executor = Executors.newFixedThreadPool(3);
+          	private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
+          	private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+          	private final float[] verts = new float[(MESH + 1) * (MESH + 1) * 2];
+
+          	public TruckTrafficLayer(Context ctx) {
+          		super(ctx);
+          		paint.setAlpha(210);
+          	}
+
+          	@Override
+          	public boolean drawInScreenPixels() {
+          		return true;
+          	}
+
+          	@Override
+          	public void onDraw(Canvas canvas, RotatedTileBox box, DrawSettings drawSettings) {
+          		if (KEY.isEmpty() || box.getZoom() < 9 || getApplication().getSettings().getApplicationMode()
+          				.getRouteTypeProfile() != RouteTypeRule.PROFILE_TRUCK) {
+          			return;
+          		}
+          		QuadRect b = box.getLatLonBounds();
+          		int z = Math.max(8, Math.min(box.getZoom() - 1, 15));
+          		int x0, x1, y0, y1;
+          		while (true) {
+          			x0 = (int) MapUtils.getTileNumberX(z, b.left);
+          			x1 = (int) MapUtils.getTileNumberX(z, b.right);
+          			y0 = (int) MapUtils.getTileNumberY(z, b.top);
+          			y1 = (int) MapUtils.getTileNumberY(z, b.bottom);
+          			if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 20 || z <= 8) {
+          				break;
+          			}
+          			z--;
+          		}
+          		if ((x1 - x0 + 1) * (y1 - y0 + 1) > 40) {
+          			return;
+          		}
+          		for (int x = x0; x <= x1; x++) {
+          			for (int y = y0; y <= y1; y++) {
+          				Bitmap bitmap = getTile(z, x, y);
+          				if (bitmap != null) {
+          					drawTile(canvas, box, bitmap, z, x, y);
+          				}
+          			}
+          		}
+          		float d = box.getDensity();
+          		textPaint.setTextSize(10 * d);
+          		textPaint.setColor(0xFF555555);
+          		canvas.drawText("Traffic © TomTom", 8 * d, box.getPixHeight() * 0.7f, textPaint);
+          	}
+
+          	private void drawTile(Canvas canvas, RotatedTileBox box, Bitmap bitmap, int z, int x, int y) {
+          		int k = 0;
+          		for (int j = 0; j <= MESH; j++) {
+          			double lat = MapUtils.getLatitudeFromTile(z, y + (double) j / MESH);
+          			for (int i = 0; i <= MESH; i++) {
+          				double lon = MapUtils.getLongitudeFromTile(z, x + (double) i / MESH);
+          				PointF p = NativeUtilities.getPixelFromLatLon(getMapRenderer(), box, lat, lon);
+          				if (Math.abs(p.x) > 20000 || Math.abs(p.y) > 20000) {
+          					return;
+          				}
+          				verts[k++] = p.x;
+          				verts[k++] = p.y;
+          			}
+          		}
+          		canvas.drawBitmapMesh(bitmap, MESH, MESH, verts, 0, null, 0, paint);
+          	}
+
+          	private Bitmap getTile(int z, int x, int y) {
+          		String id = z + "/" + x + "/" + y;
+          		Tile tile;
+          		synchronized (cache) {
+          			tile = cache.get(id);
+          			if (tile == null) {
+          				tile = new Tile();
+          				cache.put(id, tile);
+          			}
+          		}
+          		long now = System.currentTimeMillis();
+          		if (!tile.loading && now >= tile.nextLoad) {
+          			tile.loading = true;
+          			Tile t = tile;
+          			executor.execute(() -> load(id, t));
+          		}
+          		return tile.bitmap;
+          	}
+
+          	private void load(String id, Tile tile) {
+          		HttpURLConnection connection = null;
+          		Bitmap bitmap = null;
+          		try {
+          			URL url = new URL("https://api.tomtom.com/traffic/map/4/tile/flow/relative0/" + id
+          					+ ".png?tileSize=512&key=" + KEY);
+          			connection = (HttpURLConnection) url.openConnection();
+          			connection.setConnectTimeout(8000);
+          			connection.setReadTimeout(8000);
+          			if (connection.getResponseCode() == 200) {
+          				try (InputStream in = connection.getInputStream()) {
+          					bitmap = BitmapFactory.decodeStream(in);
+          				}
+          			}
+          		} catch (Exception e) {
+          			// no internet: try again later
+          		} finally {
+          			if (connection != null) {
+          				connection.disconnect();
+          			}
+          		}
+          		if (bitmap != null) {
+          			tile.bitmap = bitmap;
+          			tile.nextLoad = System.currentTimeMillis() + TTL_MS;
+          		} else {
+          			// never show stale traffic as current
+          			tile.bitmap = null;
+          			tile.nextLoad = System.currentTimeMillis() + RETRY_MS;
+          		}
+          		tile.loading = false;
+          		getApplication().getOsmandMap().refreshMap();
+          	}
+          }
+          TTL_EOF
+          python3 - <<'TTLPY_EOF'
+          import os, re
+          key = os.environ.get("TOMTOM_KEY", "").strip()
+          if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+              print("::warning::TOMTOM_KEY secret is missing or looks wrong: the traffic layer stays off")
+              key = ""
+          f = "OsmAnd/src/net/osmand/plus/views/layers/TruckTrafficLayer.java"
+          s = open("/tmp/TruckTrafficLayer.java", encoding="utf-8").read()
+          open(f, "w", encoding="utf-8").write(s.replace("@TOMTOM_KEY@", key))
+          p = "OsmAnd/src/net/osmand/plus/views/MapLayers.java"
+          s = open(p, encoding="utf-8").read()
+          a = "mapView.addLayer(poiMapLayer, 3);"
+          assert s.count(a) == 1
+          open(p, "w", encoding="utf-8").write(s.replace(a, a + "\n\t\tmapView.addLayer(new net.osmand.plus.views.layers.TruckTrafficLayer(app), 0.6f);"))
+          TTLPY_EOF
     - name: Make the APK non-debuggable (faster Java code)
       working-directory: ./android
       run: |
