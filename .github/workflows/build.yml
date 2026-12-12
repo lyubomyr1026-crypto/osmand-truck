@@ -2547,6 +2547,15 @@ jobs:
           		boolean blocking;
           	}
 
+          	private static class Line {
+          		double[] lat, lon;
+          		double top, bottom, left, right;
+          		boolean banned;
+          	}
+
+          	private final Paint linePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+          	private final Path path = new Path();
+          	private volatile List<Line> lines = new ArrayList<>();
           	private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
           	private volatile List<Sign> signs = new ArrayList<>();
           	private volatile QuadRect area;
@@ -2572,6 +2581,7 @@ jobs:
           		if (!loading && (a == null || b.left < a.left || b.right > a.right || b.top > a.top || b.bottom < a.bottom)) {
           			load(new QuadRect(b.left - 0.02, b.top + 0.015, b.right + 0.02, b.bottom - 0.015));
           		}
+          		drawLines(canvas, box, b);
           		float r = 15 * box.getDensity();
           		paint.setTextAlign(Paint.Align.CENTER);
           		paint.setTextSize(r * 0.75f);
@@ -2594,10 +2604,85 @@ jobs:
           		}
           	}
 
+          	private void drawLines(Canvas canvas, RotatedTileBox box, QuadRect b) {
+          		linePaint.setStyle(Paint.Style.STROKE);
+          		linePaint.setStrokeWidth(6 * box.getDensity());
+          		linePaint.setStrokeCap(Paint.Cap.ROUND);
+          		linePaint.setStrokeJoin(Paint.Join.ROUND);
+          		for (Line line : lines) {
+          			if (line.bottom > b.top || line.top < b.bottom || line.right < b.left || line.left > b.right) {
+          				continue;
+          			}
+          			path.reset();
+          			for (int i = 0; i < line.lat.length; i++) {
+          				PointF p = NativeUtilities.getPixelFromLatLon(getMapRenderer(), box, line.lat[i], line.lon[i]);
+          				if (i == 0) {
+          					path.moveTo(p.x, p.y);
+          				} else {
+          					path.lineTo(p.x, p.y);
+          				}
+          			}
+          			// red: forbidden for this truck; orange: local deliveries only
+          			linePaint.setColor(line.banned ? 0xB0FF1744 : 0xB0FF9100);
+          			canvas.drawPath(path, linePaint);
+          		}
+          	}
+
+          	// 0 - no restriction, 1 - destination/delivery only, 2 - forbidden
+          	private int restrictionLevel(RouteDataObject o) {
+          		int level = 0;
+          		for (int type : o.getTypes()) {
+          			RouteTypeRule rule = o.region.quickGetEncodingRule(type);
+          			String tag = rule.getTag(), value = rule.getValue();
+          			if (tag == null || value == null) {
+          				continue;
+          			}
+          			if (tag.equals("hgv")) {
+          				if (value.equals("no")) {
+          					return 2;
+          				}
+          				if (value.equals("destination") || value.equals("delivery")) {
+          					level = 1;
+          				}
+          			} else if (value.matches("\\d+(\\.\\d+)?( ?[mt])?")) {
+          				float v = Float.parseFloat(value.replaceAll("[ mt]", ""));
+          				if (((tag.equals("maxheight") || tag.equals("maxheight:physical")) && v < 4.0f)
+          						|| (tag.equals("maxwidth") && v < 2.5f)
+          						|| (tag.equals("maxweight") && v < 40f)
+          						|| (tag.equals("maxlength") && v < 16.5f)) {
+          					return 2;
+          				}
+          			}
+          		}
+          		return level;
+          	}
+
+          	private void collectLine(RouteDataObject o, Map<Long, Line> found) {
+          		int n = o.getPointsLength();
+          		int level = n < 2 ? 0 : restrictionLevel(o);
+          		if (level == 0) {
+          			return;
+          		}
+          		Line line = new Line();
+          		line.banned = level == 2;
+          		line.lat = new double[n];
+          		line.lon = new double[n];
+          		for (int i = 0; i < n; i++) {
+          			line.lat[i] = MapUtils.get31LatitudeY(o.getPoint31YTile(i));
+          			line.lon[i] = MapUtils.get31LongitudeX(o.getPoint31XTile(i));
+          			line.top = i == 0 ? line.lat[i] : Math.max(line.top, line.lat[i]);
+          			line.bottom = i == 0 ? line.lat[i] : Math.min(line.bottom, line.lat[i]);
+          			line.right = i == 0 ? line.lon[i] : Math.max(line.right, line.lon[i]);
+          			line.left = i == 0 ? line.lon[i] : Math.min(line.left, line.lon[i]);
+          		}
+          		found.put(o.getId(), line);
+          	}
+
           	private void load(QuadRect q) {
           		loading = true;
           		new Thread(() -> {
           			Map<String, Sign> found = new HashMap<>();
+          			Map<Long, Line> foundLines = new HashMap<>();
           			try {
           				int l = MapUtils.get31TileNumberX(q.left), rt = MapUtils.get31TileNumberX(q.right);
           				int t = MapUtils.get31TileNumberY(q.top), bt = MapUtils.get31TileNumberY(q.bottom);
@@ -2605,6 +2690,7 @@ jobs:
           					@Override
           					public boolean publish(RouteDataObject o) {
           						collect(o, q, found);
+          						collectLine(o, foundLines);
           						return false;
           					}
 
@@ -2628,6 +2714,7 @@ jobs:
           				}
           			} finally {
           				signs = new ArrayList<>(found.values());
+          				lines = new ArrayList<>(foundLines.values());
           				area = q;
           				loading = false;
           				getApplication().getOsmandMap().refreshMap();
