@@ -2546,6 +2546,21 @@ jobs:
                           if c.get("attrColorValue") == old:
                               c.set("attrColorValue", new)
                               print("recolored", name)
+          # lighter map: order="-1" means the object is not rendered at all
+          first = root.find("order").find("switch")
+          if first is None:
+              sys.exit("ERROR: <order><switch> not found")
+          skip = [("building", "", None), ("addr:housenumber", "", None)]
+          skip += [("highway", v, None) for v in ("footway", "path", "steps", "cycleway", "bridleway")]
+          skip += [("natural", "tree", None), ("natural", "tree_row", None)]
+          skip += [("power", v, None) for v in ("line", "minor_line", "tower", "pole")]
+          skip += [("barrier", v, None) for v in ("fence", "wall", "hedge")]
+          for i, (t, v, maxzoom) in enumerate(skip):
+              c = etree.Element("case", tag=t, value=v, order="-1")
+              if maxzoom:
+                  c.set("maxzoom", maxzoom)
+              first.insert(i, c)
+          print("not rendered:", len(skip))
           tree.write(path, encoding="utf-8", xml_declaration=True)
           CLEAN_EOF
           python3 /tmp/clean_style.py resources/rendering_styles/default.render.xml
@@ -2621,7 +2636,9 @@ jobs:
           		if (!loading && (a == null || b.left < a.left || b.right > a.right || b.top > a.top || b.bottom < a.bottom)) {
           			load(new QuadRect(b.left - 0.02, b.top + 0.015, b.right + 0.02, b.bottom - 0.015));
           		}
-          		drawLines(canvas, box, b);
+          		if (!zooming(box) && box.getZoom() >= 15) {
+          			drawLines(canvas, box, b);
+          		}
           		float r = 11 * box.getDensity();
           		paint.setTextAlign(Paint.Align.CENTER);
           		paint.setTextSize(r * 0.75f);
@@ -2642,6 +2659,21 @@ jobs:
           			paint.setColor(s.blocking ? Color.WHITE : Color.BLACK);
           			canvas.drawText(s.text, p.x, p.y + r * 0.27f, paint);
           		}
+          	}
+
+          	// truck: skip the heavy drawing while the user is zooming
+          	private double lastZoomSeen;
+          	private long zoomChangedAt;
+
+          	private boolean zooming(RotatedTileBox box) {
+          		double zoom = box.getZoom() + box.getZoomFloatPart() + box.getZoomAnimation();
+          		if (Math.abs(zoom - lastZoomSeen) > 0.01) {
+          			lastZoomSeen = zoom;
+          			zoomChangedAt = System.currentTimeMillis();
+          			new android.os.Handler(android.os.Looper.getMainLooper())
+          					.postDelayed(() -> getApplication().getOsmandMap().refreshMap(), 400);
+          		}
+          		return System.currentTimeMillis() - zoomChangedAt < 350;
           	}
 
           	private void drawLines(Canvas canvas, RotatedTileBox box, QuadRect b) {
@@ -2741,6 +2773,14 @@ jobs:
           				};
           				for (BinaryMapIndexReader shared : getApplication().getResourceManager().getRoutingMapFiles()) {
           					// own file handle: the shared reader is used by route calculation
+          					boolean covers = false;
+          					for (RouteRegion region : shared.getRoutingIndexes()) {
+          						covers |= region.getRightLongitude() >= q.left && region.getLeftLongitude() <= q.right
+          								&& region.getTopLatitude() >= q.bottom && region.getBottomLatitude() <= q.top;
+          					}
+          					if (!covers) {
+          						continue;
+          					}
           					try (RandomAccessFile raf = new RandomAccessFile(shared.getFile(), "r")) {
           						BinaryMapIndexReader reader = new BinaryMapIndexReader(raf, shared);
           						for (RouteRegion region : reader.getRoutingIndexes()) {
@@ -2751,6 +2791,9 @@ jobs:
           					} catch (Exception e) {
           						// skip a broken map file
           					}
+          					signs = new ArrayList<>(found.values());
+          					lines = new ArrayList<>(foundLines.values());
+          					getApplication().getOsmandMap().refreshMap();
           				}
           			} finally {
           				signs = new ArrayList<>(found.values());
@@ -2846,7 +2889,8 @@ jobs:
           	private static final String KEY = "@TOMTOM_KEY@";
           	private static final long TTL_MS = 5 * 60 * 1000;
           	private static final long RETRY_MS = 60 * 1000;
-          	private static final int MESH = 8;
+          	private static final int MESH = 4;
+          	private volatile String problem;
 
           	private static class Tile {
           		volatile Bitmap bitmap;
@@ -2877,11 +2921,18 @@ jobs:
 
           	@Override
           	public void onDraw(Canvas canvas, RotatedTileBox box, DrawSettings drawSettings) {
-          		if (KEY.isEmpty() || box.getZoom() < 9 || getApplication().getSettings().getApplicationMode()
+          		if (box.getZoom() < 9 || getApplication().getSettings().getApplicationMode()
           				.getRouteTypeProfile() != RouteTypeRule.PROFILE_TRUCK) {
           			return;
           		}
+          		if (KEY.isEmpty()) {
+          			drawStatus(canvas, box, "Traffic: no TOMTOM_KEY in this build");
+          			return;
+          		}
           		QuadRect b = box.getLatLonBounds();
+          		if (zooming(box)) {
+          			return;
+          		}
           		int z = Math.max(8, Math.min(box.getZoom() - 1, 15));
           		int x0, x1, y0, y1;
           		while (true) {
@@ -2905,10 +2956,31 @@ jobs:
           				}
           			}
           		}
-          		float d = box.getDensity();
-          		textPaint.setTextSize(10 * d);
-          		textPaint.setColor(0xFF555555);
-          		canvas.drawText("Traffic © TomTom", 8 * d, box.getPixHeight() * 0.7f, textPaint);
+          		drawStatus(canvas, box, problem == null ? "Traffic © TomTom" : problem);
+          	}
+
+          	private void drawStatus(Canvas canvas, RotatedTileBox box, String text) {
+          		float d = box.getDensity(), y = box.getPixHeight() * 0.7f;
+          		textPaint.setTextSize(12 * d);
+          		textPaint.setColor(0xE0FFFFFF);
+          		canvas.drawRect(4 * d, y - 14 * d, 12 * d + textPaint.measureText(text), y + 5 * d, textPaint);
+          		textPaint.setColor(0xFF222222);
+          		canvas.drawText(text, 8 * d, y, textPaint);
+          	}
+
+          	// truck: skip the heavy drawing while the user is zooming
+          	private double lastZoomSeen;
+          	private long zoomChangedAt;
+
+          	private boolean zooming(RotatedTileBox box) {
+          		double zoom = box.getZoom() + box.getZoomFloatPart() + box.getZoomAnimation();
+          		if (Math.abs(zoom - lastZoomSeen) > 0.01) {
+          			lastZoomSeen = zoom;
+          			zoomChangedAt = System.currentTimeMillis();
+          			new android.os.Handler(android.os.Looper.getMainLooper())
+          					.postDelayed(() -> getApplication().getOsmandMap().refreshMap(), 400);
+          		}
+          		return System.currentTimeMillis() - zoomChangedAt < 350;
           	}
 
           	private void drawTile(Canvas canvas, RotatedTileBox box, Bitmap bitmap, int z, int x, int y) {
@@ -2956,13 +3028,16 @@ jobs:
           			connection = (HttpURLConnection) url.openConnection();
           			connection.setConnectTimeout(8000);
           			connection.setReadTimeout(8000);
-          			if (connection.getResponseCode() == 200) {
+          			int code = connection.getResponseCode();
+          			problem = code == 200 ? null : "Traffic: TomTom error " + code;
+          			if (code == 200) {
           				try (InputStream in = connection.getInputStream()) {
           					bitmap = BitmapFactory.decodeStream(in);
           				}
           			}
           		} catch (Exception e) {
           			// no internet: try again later
+          			problem = "Traffic: no connection";
           		} finally {
           			if (connection != null) {
           				connection.disconnect();
