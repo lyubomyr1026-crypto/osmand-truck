@@ -2515,6 +2515,40 @@ jobs:
           ROADS_EOF
           python3 /tmp/prune_style.py resources/rendering_styles/default.render.xml
           python3 /tmp/roads_style.py resources/rendering_styles/default.render.xml
+    - name: Truck map style - clean look (no LEZ, commune borders, protected areas)
+      continue-on-error: true
+      run: |
+          cat > /tmp/clean_style.py <<'CLEAN_EOF'
+          # Truck map style: calm, Sygic-like look
+          import sys
+          from lxml import etree
+
+          path = sys.argv[1]
+          tree = etree.parse(path)
+          root = tree.getroot()
+
+          DROP_VALUES = {"low_emission_zone", "protected_area"}
+          DROP_TAGS = {"osmand_protected_area", "osmand_nature_reserve", "osmand_national_park"}
+          removed = 0
+          for c in list(root.iter("case")):
+              t, v = c.get("tag"), c.get("value")
+              if v in DROP_VALUES or t in DROP_TAGS or (t == "admin_level" and v in ("5", "6", "7", "8", "9", "10")):
+                  if not any(k.tag in ("case", "switch", "group") for k in c):
+                      c.getparent().remove(c)
+                      removed += 1
+          print("removed rules:", removed)
+
+          COLORS = {"motorway": ("#DF653C", "#F7A233"), "trunk": ("#f27349", "#FBC15E"), "primary": ("#ffa347", "#FFDC8A")}
+          for name, (old, new) in COLORS.items():
+              for attr in root.iter("renderingAttribute"):
+                  if attr.get("name") == name + "RoadColor":
+                      for c in attr.findall("case"):
+                          if c.get("attrColorValue") == old:
+                              c.set("attrColorValue", new)
+                              print("recolored", name)
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          CLEAN_EOF
+          python3 /tmp/clean_style.py resources/rendering_styles/default.render.xml
     - name: Truck restriction signs on the map (height, width, weight)
       working-directory: ./android
       run: |
@@ -2582,12 +2616,12 @@ jobs:
           			load(new QuadRect(b.left - 0.02, b.top + 0.015, b.right + 0.02, b.bottom - 0.015));
           		}
           		drawLines(canvas, box, b);
-          		float r = 15 * box.getDensity();
+          		float r = 11 * box.getDensity();
           		paint.setTextAlign(Paint.Align.CENTER);
           		paint.setTextSize(r * 0.75f);
           		paint.setFakeBoldText(true);
           		for (Sign s : signs) {
-          			if (s.lat > b.top || s.lat < b.bottom || s.lon < b.left || s.lon > b.right) {
+          			if (!s.blocking || s.lat > b.top || s.lat < b.bottom || s.lon < b.left || s.lon > b.right) {
           				continue;
           			}
           			PointF p = NativeUtilities.getPixelFromLatLon(getMapRenderer(), box, s.lat, s.lon);
@@ -2606,7 +2640,7 @@ jobs:
 
           	private void drawLines(Canvas canvas, RotatedTileBox box, QuadRect b) {
           		linePaint.setStyle(Paint.Style.STROKE);
-          		linePaint.setStrokeWidth(6 * box.getDensity());
+          		linePaint.setStrokeWidth(4 * box.getDensity());
           		linePaint.setStrokeCap(Paint.Cap.ROUND);
           		linePaint.setStrokeJoin(Paint.Join.ROUND);
           		for (Line line : lines) {
@@ -2622,8 +2656,8 @@ jobs:
           					path.lineTo(p.x, p.y);
           				}
           			}
-          			// red: forbidden for this truck; orange: local deliveries only
-          			linePaint.setColor(line.banned ? 0xB0FF1744 : 0xB0FF9100);
+          			// dark red: forbidden for this truck
+          			linePaint.setColor(0xC0C62828);
           			canvas.drawPath(path, linePaint);
           		}
           	}
@@ -2660,7 +2694,7 @@ jobs:
           	private void collectLine(RouteDataObject o, Map<Long, Line> found) {
           		int n = o.getPointsLength();
           		int level = n < 2 ? 0 : restrictionLevel(o);
-          		if (level == 0) {
+          		if (level < 2) {
           			return;
           		}
           		Line line = new Line();
