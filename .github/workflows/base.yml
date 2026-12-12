@@ -1,0 +1,145 @@
+name: Build OsmAnd Base APK (no truck changes)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+
+    steps:
+    - name: checkout OsmAnd (pinned version)
+      uses: actions/checkout@v7
+      with:
+        repository: osmandapp/OsmAnd
+        ref: 184f55edd0cb8a23b8cc18f2308052c07bfa35ef
+        path: android
+    - name: checkout OsmAnd-resources
+      uses: actions/checkout@v7
+      with:
+        repository: osmandapp/OsmAnd-resources
+        ref: 6a351adc727c412d08682128a378bdfbd4fcbb88
+        path: resources
+    - name: checkout OsmAnd-core
+      uses: actions/checkout@v7
+      with:
+        repository: osmandapp/OsmAnd-core
+        ref: 64a93ad7f00b72ad5db98914aebf51c303fd8c11
+        path: core
+    - name: checkout OsmAnd-core-legacy
+      uses: actions/checkout@v7
+      with:
+        repository: osmandapp/OsmAnd-core-legacy
+        ref: 80d37c03fe761a28f7ef8b35d51998ae0945b900
+        path: core-legacy
+    - name: checkout OsmAnd-build
+      uses: actions/checkout@v7
+      with:
+        repository: osmandapp/OsmAnd-build
+        path: build
+    - name: checkout OsmAnd-tools
+      uses: actions/checkout@v7
+      with:
+        repository: osmandapp/OsmAnd-tools
+        ref: 32eb85dce5185debe1c46f16b42861d642d95f99
+        path: tools
+    - name: checkout OsmAnd-misc
+      uses: actions/checkout@v7
+      with:
+        repository: osmandapp/OsmAnd-misc
+        ref: 3fa7f2334740b3de68cd604725ebd02dc114d205
+        path: misc
+    - name: set up JDK
+      uses: actions/setup-java@v6
+      with:
+        java-version: '17'
+        distribution: 'temurin'
+    - name: Separate app id, so it installs next to the truck build
+      working-directory: ./android
+      run: |
+          python3 - <<'BASE_EOF'
+          def edit(p, old, new):
+              s = open(p, encoding="utf-8").read()
+              assert s.count(old) == 1, (p, old)
+              open(p, "w", encoding="utf-8").write(s.replace(old, new))
+
+          g = "OsmAnd/build.gradle"
+          edit(g, 'applicationId "net.osmand.plus"\n\t\t\tresValue "string", "app_name", "OsmAnd~"',
+               'applicationId "net.osmand.plus.base"\n\t\t\tresValue "string", "app_name", "OsmAnd~ Base"')
+          edit("OsmAnd/AndroidManifest-androidFull.xml", "</manifest>",
+               '    <application>\n        <provider\n            android:name="androidx.core.content.FileProvider"\n'
+               '            android:authorities="net.osmand.plus.base.fileprovider"\n'
+               '            tools:replace="android:authorities"/>\n    </application>\n\n</manifest>')
+          BASE_EOF
+    - name: Grant execute permission for gradlew
+      working-directory: ./android
+      run: chmod +x gradlew
+    - name: Patch memory requirements
+      working-directory: ./android
+      run: printf "\norg.gradle.jvmargs=-Xmx2048m -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8\n" >> gradle.properties
+    - name: Make the APK non-debuggable (faster Java code)
+      working-directory: ./android
+      run: |
+          python3 - <<'PYX'
+          p = "OsmAnd/build.gradle"
+          s = open(p).read()
+          old = "\t\tdebug {\n\t\t\tsigningConfig signingConfigs.development\n\t\t}"
+          new = "\t\tdebug {\n\t\t\tsigningConfig signingConfigs.development\n\t\t\tdebuggable false\n\t\t}"
+          if s.count(old) == 1:
+              open(p, "w").write(s.replace(old, new))
+              print("debuggable=false applied")
+          else:
+              print("debug buildType block not found, skipped")
+          PYX
+    - name: Disable lint-vital checks (they only slow the build or fail it)
+      run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/no-lint-vital.gradle <<'GRADLE_EOF'
+          gradle.taskGraph.whenReady { graph ->
+              graph.allTasks.findAll { it.name.startsWith('lintVital') }.each { it.enabled = false }
+          }
+          GRADLE_EOF
+    - name: Make git downloads more reliable (fixes "RPC failed ... HTTP/2" errors)
+      run: |
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 1048576000
+          git config --global http.lowSpeedLimit 0
+          git config --global http.lowSpeedTime 999999
+    - name: Build with Gradle (3D version, OpenGL)
+      working-directory: ./android
+      run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if ./gradlew assembleAndroidFullOpenglFatDebug -x :OsmAnd-java:test 2>&1 | tee /tmp/gradle.log; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ] && grep -q "RPC failed\|early EOF\|unexpected disconnect\|Connection reset\|Could not resolve\|timed out" /tmp/gradle.log; then
+              echo "Network error while downloading, retry $attempt of 2 in 30 s"
+              sleep 30
+            else
+              exit 1
+            fi
+          done
+    - name: Show build error in the run summary
+      if: failure()
+      continue-on-error: true
+      run: |
+          {
+            echo '### Gradle error'
+            echo '```'
+            grep -n -B2 -A25 'What went wrong' /tmp/gradle.log | head -80
+            echo '--- first compiler errors ---'
+            grep -n ' error:\|error: \|FAILED$' /tmp/gradle.log | head -20
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+    - name: Archive APK
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: osmand-base-apk
+        path: android/OsmAnd/build/outputs/apk/*/*/*.apk
+        retention-days: 90
