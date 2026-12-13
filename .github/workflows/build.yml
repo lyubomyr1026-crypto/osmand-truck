@@ -2621,6 +2621,7 @@ jobs:
           import net.osmand.ResultMatcher;
           import net.osmand.binary.BinaryMapIndexReader;
           import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteRegion;
+          import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteSubregion;
           import net.osmand.binary.BinaryMapRouteReaderAdapter.RouteTypeRule;
           import net.osmand.binary.RouteDataObject;
           import net.osmand.data.QuadRect;
@@ -2675,6 +2676,8 @@ jobs:
           		net.osmand.data.LatLon c = box.getCenterLatLon();
           		b = new QuadRect(Math.max(b.left, c.getLongitude() - 0.015), Math.min(b.top, c.getLatitude() + 0.01),
           				Math.min(b.right, c.getLongitude() + 0.015), Math.max(b.bottom, c.getLatitude() - 0.01));
+          		viewLat = c.getLatitude();
+          		viewLon = c.getLongitude();
           		QuadRect a = area;
           		if (!loading && (a == null || b.left < a.left || b.right > a.right || b.top > a.top || b.bottom < a.bottom)) {
           			load(new QuadRect(b.left - 0.02, b.top + 0.015, b.right + 0.02, b.bottom - 0.015));
@@ -2793,31 +2796,45 @@ jobs:
           		found.put(o.getId(), line);
           	}
 
+          	// data already read from the map, one entry per block of roads (only the loader thread uses it)
+          	private static class Block {
+          		Map<String, Sign> signs = new HashMap<>();
+          		Map<Long, Line> lines = new HashMap<>();
+          	}
+
+          	private static class Task {
+          		BinaryMapIndexReader reader;
+          		RouteSubregion sub;
+          		String key;
+          		double distance;
+          	}
+
+          	private final Map<String, Block> cache = new LinkedHashMap<String, Block>(128, 0.75f, true) {
+          		@Override
+          		protected boolean removeEldestEntry(Map.Entry<String, Block> eldest) {
+          			return size() > 500;
+          		}
+          	};
+          	private volatile double viewLat, viewLon;
+
           	private void load(QuadRect q) {
           		loading = true;
+          		List<Sign> oldSigns = signs;
+          		List<Line> oldLines = lines;
           		new Thread(() -> {
-          			long started = System.currentTimeMillis();
-          			int files = 0;
+          			long started = System.currentTimeMillis(), shown = started;
+          			double firstSeconds = -1;
           			Map<String, Sign> found = new HashMap<>();
           			Map<Long, Line> foundLines = new HashMap<>();
+          			List<RandomAccessFile> open = new ArrayList<>();
+          			List<Task> tasks = new ArrayList<>();
+          			boolean complete = false;
+          			int read = 0;
           			try {
           				int l = MapUtils.get31TileNumberX(q.left), rt = MapUtils.get31TileNumberX(q.right);
           				int t = MapUtils.get31TileNumberY(q.top), bt = MapUtils.get31TileNumberY(q.bottom);
-          				ResultMatcher<RouteDataObject> matcher = new ResultMatcher<RouteDataObject>() {
-          					@Override
-          					public boolean publish(RouteDataObject o) {
-          						collect(o, q, found);
-          						collectLine(o, foundLines);
-          						return false;
-          					}
-
-          					@Override
-          					public boolean isCancelled() {
-          						return false;
-          					}
-          				};
+          				double cx = ((double) l + rt) / 2, cy = ((double) t + bt) / 2;
           				for (BinaryMapIndexReader shared : getApplication().getResourceManager().getRoutingMapFiles()) {
-          					// own file handle: the shared reader is used by route calculation
           					boolean covers = false;
           					for (RouteRegion region : shared.getRoutingIndexes()) {
           						covers |= region.getRightLongitude() >= q.left && region.getLeftLongitude() <= q.right
@@ -2826,30 +2843,107 @@ jobs:
           					if (!covers) {
           						continue;
           					}
-          					files++;
-          					try (RandomAccessFile raf = new RandomAccessFile(shared.getFile(), "r")) {
+          					try {
+          						// own file handle: the shared reader is used by route calculation
+          						RandomAccessFile raf = new RandomAccessFile(shared.getFile(), "r");
+          						open.add(raf);
           						BinaryMapIndexReader reader = new BinaryMapIndexReader(raf, shared);
           						for (RouteRegion region : reader.getRoutingIndexes()) {
-          							reader.loadRouteIndexData(reader.searchRouteIndexTree(
+          							for (RouteSubregion sub : reader.searchRouteIndexTree(
           									BinaryMapIndexReader.buildSearchRouteRequest(l, rt, t, bt, null),
-          									region.getSubregions()), matcher);
+          									region.getSubregions())) {
+          								Task task = new Task();
+          								task.reader = reader;
+          								task.sub = sub;
+          								task.key = shared.getFile().getName() + ":" + sub.filePointer;
+          								task.distance = Math.hypot(((double) sub.left + sub.right) / 2 - cx,
+          										((double) sub.top + sub.bottom) / 2 - cy);
+          								tasks.add(task);
+          							}
           						}
           					} catch (Exception e) {
           						// skip a broken map file
           					}
-          					signs = new ArrayList<>(found.values());
-          					lines = new ArrayList<>(foundLines.values());
-          					getApplication().getOsmandMap().refreshMap();
+          				}
+          				// nearest roads first, so the signs around the truck appear at once
+          				Collections.sort(tasks, (x, y) -> Double.compare(x.distance, y.distance));
+          				complete = true;
+          				for (Task task : tasks) {
+          					if (viewLat > q.top || viewLat < q.bottom || viewLon < q.left || viewLon > q.right) {
+          						complete = false;
+          						break;
+          					}
+          					Block block = cache.get(task.key);
+          					if (block == null) {
+          						block = readBlock(task);
+          						cache.put(task.key, block);
+          						read++;
+          					}
+          					found.putAll(block.signs);
+          					foundLines.putAll(block.lines);
+          					long now = System.currentTimeMillis();
+          					if (now - shown > 700) {
+          						shown = now;
+          						if (firstSeconds < 0) {
+          							firstSeconds = (now - started) / 100 / 10.0;
+          						}
+          						// keep the previous signs on screen until the new set is complete
+          						Map<String, Sign> mixed = new HashMap<>();
+          						for (Sign sign : oldSigns) {
+          							mixed.put(sign.text + Math.round(sign.lat * 500) + "," + Math.round(sign.lon * 300), sign);
+          						}
+          						mixed.putAll(found);
+          						signs = new ArrayList<>(mixed.values());
+          						List<Line> mixedLines = new ArrayList<>(foundLines.values());
+          						mixedLines.addAll(oldLines);
+          						lines = mixedLines;
+          						getApplication().getOsmandMap().refreshMap();
+          					}
           				}
           			} finally {
-          				signs = new ArrayList<>(found.values());
-          				lines = new ArrayList<>(foundLines.values());
-          				area = q;
-          				info = "signs: " + files + " maps, " + (System.currentTimeMillis() - started) / 100 / 10.0 + " s";
+          				for (RandomAccessFile raf : open) {
+          					try {
+          						raf.close();
+          					} catch (Exception e) {
+          						// nothing to do
+          					}
+          				}
+          				if (complete) {
+          					signs = new ArrayList<>(found.values());
+          					lines = new ArrayList<>(foundLines.values());
+          					area = q;
+          				}
+          				double total = (System.currentTimeMillis() - started) / 100 / 10.0;
+          				info = "signs: first " + (firstSeconds < 0 ? total : firstSeconds) + " s, all " + total
+          						+ " s, new " + read + "/" + tasks.size();
           				loading = false;
           				getApplication().getOsmandMap().refreshMap();
           			}
           		}, "truck-restrictions").start();
+          	}
+
+          	private Block readBlock(Task task) {
+          		Block block = new Block();
+          		QuadRect everywhere = new QuadRect(-180, 90, 180, -90);
+          		try {
+          			task.reader.loadRouteIndexData(new ArrayList<>(Collections.singletonList(task.sub)),
+          					new ResultMatcher<RouteDataObject>() {
+          						@Override
+          						public boolean publish(RouteDataObject o) {
+          							collect(o, everywhere, block.signs);
+          							collectLine(o, block.lines);
+          							return false;
+          						}
+
+          						@Override
+          						public boolean isCancelled() {
+          							return false;
+          						}
+          					});
+          		} catch (Exception e) {
+          			// skip a broken block
+          		}
+          		return block;
           	}
 
           	private void collect(RouteDataObject o, QuadRect q, Map<String, Sign> found) {
