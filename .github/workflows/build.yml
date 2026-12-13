@@ -3220,6 +3220,70 @@ jobs:
           assert s.count(a) == 1
           open(p, "w", encoding="utf-8").write(s.replace(a, a + "\n\t\tmapView.addLayer(new net.osmand.plus.views.layers.TruckTrafficLayer(app), 0.6f);"))
           TTLPY_EOF
+    - name: Keep navigating without GPS and warn before tunnels
+      working-directory: ./android
+      run: |
+          python3 - <<'GPS_EOF'
+          base = "OsmAnd/src/net/osmand/plus/"
+
+          def edit(name, old, new):
+              path = base + name
+              s = open(path, encoding="utf-8").read()
+              assert s.count(old) == 1, "%s: %r found %d times" % (name, old, s.count(old))
+              open(path, "w", encoding="utf-8").write(s.replace(old, new))
+
+          # GPS lost: keep moving along the route at the last speed for up to 3 minutes
+          f = "simulation/SimulationProvider.java"
+          edit(f, "\tprivate float minOfMaxSpeedInTunnel;\n",
+               "\tprivate float minOfMaxSpeedInTunnel;\n\tpublic boolean keepSpeed;\n")
+          edit(f, "float spd = Math.min(minOfMaxSpeedInTunnel, startLocation.getSpeed());",
+               "if (keepSpeed && System.currentTimeMillis() - startLocation.getTime() > 180000) {\n"
+               "\t\t\treturn null;\n\t\t}\n"
+               "\t\tfloat spd = keepSpeed ? startLocation.getSpeed() : Math.min(minOfMaxSpeedInTunnel, startLocation.getSpeed());")
+
+          edit("routing/RouteCalculationResult.java", "\tpublic List<RouteSegmentResult> getUpcomingTunnel(float distToStart) {",
+               "\tpublic List<RouteSegmentResult> getUpcomingRoads(float maxDist) {\n"
+               "\t\tList<RouteSegmentResult> list = new ArrayList<>();\n"
+               "\t\tRouteSegmentResult prev = null;\n"
+               "\t\tfor (int cs = currentRoute > 0 ? currentRoute - 1 : 0; cs < segments.size() && maxDist > 0; cs++) {\n"
+               "\t\t\tRouteSegmentResult segment = segments.get(cs);\n"
+               "\t\t\tif (segment != prev) {\n"
+               "\t\t\t\tlist.add(segment);\n"
+               "\t\t\t\tmaxDist -= segment.getDistance();\n"
+               "\t\t\t\tprev = segment;\n"
+               "\t\t\t}\n\t\t}\n"
+               "\t\treturn list;\n\t}\n\n"
+               "\tpublic List<RouteSegmentResult> getUpcomingTunnel(float distToStart) {")
+
+          f = "OsmAndLocationProvider.java"
+          edit(f, "\t\t\t\tif (tunnel != null) {\n\t\t\t\t\tsimulatePosition = new SimulationProvider(location, tunnel);\n"
+                  "\t\t\t\t\tscheduleSimulatedPositionRun();\n\t\t\t\t}\n",
+               "\t\t\t\tif (location.getSpeed() > 2) {\n"
+               "\t\t\t\t\tList<RouteSegmentResult> ahead = routingHelper.getRoute().getUpcomingRoads(8000);\n"
+               "\t\t\t\t\tif (!ahead.isEmpty()) {\n"
+               "\t\t\t\t\t\tsimulatePosition = new SimulationProvider(location, ahead);\n"
+               "\t\t\t\t\t\tsimulatePosition.keepSpeed = true;\n"
+               "\t\t\t\t\t\tscheduleSimulatedPositionRun();\n"
+               "\t\t\t\t\t}\n"
+               "\t\t\t\t} else if (tunnel != null) {\n\t\t\t\t\tsimulatePosition = new SimulationProvider(location, tunnel);\n"
+               "\t\t\t\t\tscheduleSimulatedPositionRun();\n\t\t\t\t}\n")
+          edit(f, "\t\t\t} else {\n\t\t\t\tsimulatePosition = null;\n\t\t\t}\n",
+               "\t\t\t} else {\n"
+               "\t\t\t\tboolean gaveUp = simulatePosition.keepSpeed;\n"
+               "\t\t\t\tsimulatePosition = null;\n"
+               "\t\t\t\tif (gaveUp) {\n"
+               "\t\t\t\t\tgpsSignalLost = true;\n"
+               "\t\t\t\t\tapp.getRoutingHelper().getVoiceRouter().gpsLocationLost();\n"
+               "\t\t\t\t\tsetLocation(null);\n"
+               "\t\t\t\t}\n\t\t\t}\n")
+
+          # announce a tunnel 500 m before the entrance, not when already inside
+          f = "helpers/WaypointHelper.java"
+          edit(f, "if (beforeTunnelEntrance(currentRoute, alarm)) {",
+               "if (t != TUNNEL && beforeTunnelEntrance(currentRoute, alarm)) {")
+          edit(f, "boolean proceed = atd.isTurnStateActive(atdSpeed, d1, announceRadius);",
+               "boolean proceed = t == TUNNEL ? d1 <= 500 : atd.isTurnStateActive(atdSpeed, d1, announceRadius);")
+          GPS_EOF
     - name: Make the APK non-debuggable (faster Java code)
       working-directory: ./android
       run: |
