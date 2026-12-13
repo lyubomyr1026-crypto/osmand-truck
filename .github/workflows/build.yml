@@ -2564,6 +2564,17 @@ jobs:
           tree.write(path, encoding="utf-8", xml_declaration=True)
           CLEAN_EOF
           python3 /tmp/clean_style.py resources/rendering_styles/default.render.xml
+    - name: Put the light truck style into the app as its own file
+      run: |
+          out=android/OsmAnd/assets/truck.render.xml
+          mkdir -p android/OsmAnd/assets
+          changed=$(git -C resources status --porcelain rendering_styles/default.render.xml | wc -l)
+          cp resources/rendering_styles/default.render.xml "$out"
+          python3 -c "import lxml" 2>/dev/null || pip install --break-system-packages lxml
+          python3 /tmp/clean_style.py "$out"
+          left=$(grep -c low_emission_zone "$out" || true)
+          echo "Truck map style: earlier style edits present=$changed, LEZ rules left=$left" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$left" = "0"
     - name: Use our map style in the 3D renderer (not the one preloaded in the core)
       working-directory: ./android
       run: |
@@ -2573,14 +2584,14 @@ jobs:
           a = "\t\tint tryCount = 0;\n"
           assert s.count(a) == 1
           code = """\t\tif (rendName.equals("default")) {
-          \t\t\ttry (java.io.InputStream in = app.getRendererRegistry().getInputStream("default")) {
+          \t\t\ttry (java.io.InputStream in = app.getAssets().open("truck.render.xml")) {
           \t\t\t\tString xml = new java.util.Scanner(in, "UTF-8").useDelimiter("\\\\A").next();
-          \t\t\t\ttruckStyleInfo = xml.contains("low_emission_zone") ? "apk file NOT changed" : "apk file ok";
+          \t\t\t\ttruckStyleInfo = xml.contains("low_emission_zone") ? "style NOT clean" : "style ok";
           \t\t\t} catch (Exception e) {
-          \t\t\t\ttruckStyleInfo = "apk file unreadable";
+          \t\t\t\ttruckStyleInfo = "style file missing";
           \t\t\t}
           \t\t\tif (mapStylesCollection.getStyleByName("truck") == null) {
-          \t\t\t\tloadStyleFromStream("truck", app.getRendererRegistry().getInputStream("default"));
+          \t\t\t\ttry { loadStyleFromStream("truck", app.getAssets().open("truck.render.xml")); } catch (java.io.IOException e) { truckStyleInfo = "style file missing"; }
           \t\t\t}
           \t\t\tif (mapStylesCollection.getResolvedStyleByName("truck") != null) {
           \t\t\t\trendName = "truck";
@@ -2660,6 +2671,10 @@ jobs:
           			return;
           		}
           		QuadRect b = box.getLatLonBounds();
+          		// truck: in 3D the screen reaches the horizon, so only look around the map centre
+          		net.osmand.data.LatLon c = box.getCenterLatLon();
+          		b = new QuadRect(Math.max(b.left, c.getLongitude() - 0.015), Math.min(b.top, c.getLatitude() + 0.01),
+          				Math.min(b.right, c.getLongitude() + 0.015), Math.max(b.bottom, c.getLatitude() - 0.01));
           		QuadRect a = area;
           		if (!loading && (a == null || b.left < a.left || b.right > a.right || b.top > a.top || b.bottom < a.bottom)) {
           			load(new QuadRect(b.left - 0.02, b.top + 0.015, b.right + 0.02, b.bottom - 0.015));
@@ -3063,7 +3078,7 @@ jobs:
           		HttpURLConnection connection = null;
           		Bitmap bitmap = null;
           		try {
-          			URL url = new URL("https://api.tomtom.com/traffic/map/4/tile/flow/relative0/" + id
+          			URL url = new URL("https://api.tomtom.com/traffic/map/4/tile/flow/relative-delay/" + id
           					+ ".png?tileSize=512&key=" + KEY);
           			connection = (HttpURLConnection) url.openConnection();
           			connection.setConnectTimeout(8000);
